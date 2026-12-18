@@ -1,0 +1,15 @@
+{
+  "name": "agent-changes",
+  "version": "0.6.0",
+  "description": "Review each local Codex chat on a shared branch. Compare turns, mark checkpoints and isolate approved Git changes.",
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "Agent Changes",
+        "shortDescription": "Review changes by chat in ChatGPT desktop",
+        "category": "Developer Tools"
+      }
+    }
+  }
+}

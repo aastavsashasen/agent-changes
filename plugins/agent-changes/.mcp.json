@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-changes": {
+      "command": "py",
+      "args": [
+        "-I",
+        "-B",
+        "-c",
+        "import os,runpy,pathlib; home=pathlib.Path(os.environ.get('CODEX_HOME', pathlib.Path.home()/'.codex')); root=pathlib.Path(os.environ.get('PLUGIN_ROOT',home/'plugins/cache/agent-changes-local/agent-changes/local')); runpy.run_path(str(root/'panel.py'),run_name='__main__')"
+      ]
+    }
+  }
+}

@@ -1,0 +1,102 @@
+# Agent Changes
+
+Review the work of one Codex chat across many turns while several chats
+share a local Git branch. Open the reviewer inside ChatGPT desktop. No
+external editor or hosted backend is required. Only an explicitly confirmed
+commit review starts a separate model.
+
+**Beta.** Tested on Windows with Python 3.10, Git, the Codex CLI and
+the native ChatGPT desktop panel. Use a named branch and the Windows Python launcher.
+No files need to be added to the monitored repository.
+
+## Install from a local clone
+
+Inspect the [plugin](plugins/agent-changes) and its [hooks](plugins/agent-changes/hooks/hooks.json)
+before installing. From the root of this clone in PowerShell, run
+
+```powershell
+codex plugin marketplace add .
+codex plugin add agent-changes@agent-changes-local
+$review = (Resolve-Path ./plugins/agent-changes/main.py).Path
+```
+
+After installation or an update, finish any running tasks and fully quit
+ChatGPT from the Windows notification area, then relaunch it. Closing the
+window can leave the old plugin catalog running. In a local project chat
+choose **New tab → Agent Changes** or ask **Open Agent Changes**. The
+global entry also supports the desktop link
+`codex://plugins/agent-changes@agent-changes-local/app/agent_changes_home`.
+Before tracking a new project, use the same
+shell, change to the target checkout and choose one mode.
+
+- **Hooks** — run `py -B $review enable`. Review and trust the plugin's hooks
+  before use. OpenAI requires approval of new or modified hook definitions.
+  Run `/hooks` in Codex CLI to inspect them. Only enabled checkouts are tracked.
+- **Local receipts** — run `py -B $review enable --receipts` instead. This
+  authorizes use of local Codex session records to recover successful file edits
+  and chat titles, including after restarts. The viewer and agent commands sync
+  the logs even without a trusted hook. This mode depends on internal formats
+  and is appropriate only on a machine where you control that history.
+
+Run `py -B $review --help` for commands. A review starts when tracked edits
+arrive. Preexisting changes remain unassigned. The chosen mode is saved
+per local checkout and branch. Run enable separately for another branch.
+
+## Review one chat
+
+1. In a local project chat choose **New tab → Agent Changes**. The panel
+   communicates with the local plugin over standard input and output.
+   If the panel is unavailable, ask for a summary or diff in chat.
+   A trusted Stop hook reminds the agent once if it misses the automatic open.
+   For receipt-only projects, add the end-of-response instructions in the
+   [skill](plugins/agent-changes/skills/agent-changes/SKILL.md) to project guidance.
+2. Select a chat, then a repository if more than one is linked. Choose a file
+   in the explorer. Copy a path or a reference to an original or proposed line.
+   Select code for a range reference. **Changes ↗** requests the file in
+   ChatGPT’s built-in Changes tab on Windows. The tab targets the conversation
+   that opened the reviewer. If a manual launch supplies no conversation ID,
+   pick your current chat once. The desktop app owns tab reuse, the Branch
+   comparison and file focus. A different checkout, a file absent from that
+   comparison or a repository with no first commit can prevent selection.
+3. Mark a checkpoint to compare further edits. The whole chat, changes since
+   review, last editing turn and prior checkpoints remain separate views.
+4. Expand **All chat changes summary** for the full chat in this repository.
+   Hover over or focus **?** next to Commit for the fixed model and the
+   actual prompt, including the proposed patch or disclosed excerpts.
+5. To authorize a local commit, return to **All chat changes**, choose
+   **Commit**, check the complete list and press **Review & commit**.
+   This separate confirmation authorizes one exact staged revision in one
+   repository. The agent sees the patch and shared path names. It can decline
+   or propose a message. The local executor checks the result and writes only
+   that revision. No push or other repository is included. You can still
+   approve a reviewed revision by a later prompt in the owning chat.
+
+The [agent workflow](plugins/agent-changes/README.md) covers generated files,
+dependencies, isolated commits, and known limits.
+
+## Privacy and removal
+
+Review data includes titles, code snapshots, paths and patches. It is stored
+under `%LOCALAPPDATA%/AgentChanges/reviews` on Windows, or
+`~/.local/share/AgentChanges/reviews` otherwise. Keep these files private.
+No HTTP listener or browser session is created. Review code stays local until you authorize a model review. That action
+sends the selected Git patch to Codex via the signed-in CLI using
+`gpt-6.2-sol` at high reasoning effort. It requires model access, can use
+subscription quota, and fails closed if the model or CLI is unavailable.
+The app resource uses a local standard-input/output server with app-only
+controls. Review code is returned as component metadata, outside tool text.
+
+To uninstall, remove `agent-changes@agent-changes-local` with
+`codex plugin remove`, then remove the local source with
+`codex plugin marketplace remove agent-changes-local`. Quit and reopen ChatGPT to unload the plugin. Keep private state until any pending
+reviews are resolved. Uninstalling does not revert Git changes.
+
+## Test
+
+```powershell
+py -B -m unittest discover -s plugins/agent-changes/test -v
+```
+
+Tests use disposable repositories. The optional native panel test uses Node.js,
+Playwright and headless Chromium to simulate ChatGPT’s host without a network server. Set `TEST_BROWSER` to a Chromium executable if needed.
+No public plugin directory registration is required.

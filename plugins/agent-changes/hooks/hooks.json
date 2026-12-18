@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(apply_patch|Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${PLUGIN_ROOT}/main.py\" hook",
+            "commandWindows": "py -B -c \"import os,sys,runpy; sys.argv=['main.py','hook']; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'main.py'),run_name='__main__')\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${PLUGIN_ROOT}/main.py\" hook",
+            "commandWindows": "py -B -c \"import os,sys,runpy; sys.argv=['main.py','hook']; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'main.py'),run_name='__main__')\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${PLUGIN_ROOT}/main.py\" hook",
+            "commandWindows": "py -B -c \"import os,sys,runpy; sys.argv=['main.py','hook']; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'main.py'),run_name='__main__')\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.patch
+*.tar
+*.vsix
+*.log
+*.env
+.env*
+output/
+dist/
+.venv/

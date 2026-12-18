@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Changes</title>
+  <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
+  <b><i>±</i> Agent Changes</b><span id="repo"></span>
+  <small id="live">Connecting…</small>
+  <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
+  <button id="refresh">Refresh</button>
+</header>
+<div id="notice" role="status" hidden></div>
+<div id="choose" hidden><h1>Choose an enabled project</h1></div>
+<div id="layout">
+  <aside id="sidebar">
+    <h2>Chats <span id="count"></span></h2><nav id="chats" aria-label="Pending chats"></nav>
+    <details id="explorer" open><summary>Changed files <span id="fileCount"></span></summary><nav id="tree" aria-label="Changed files"></nav></details>
+    <details id="others"><summary>Unassigned</summary><div></div></details>
+  </aside>
+  <main>
+    <div id="top">
+      <div class="title">
+        <div><small id="state"></small><h1 id="name">Opening review…</h1></div>
+        <div class="tools"><button id="mark" disabled title="Record a checkpoint without approving a commit">Mark reviewed</button>
+          <div class="commitGroup"><button id="commit" disabled>Commit…</button>
+            <button id="help" type="button" aria-label="Commit model and prompt" aria-describedby="tip" aria-expanded="false">?</button>
+            <div id="tip" role="tooltip" hidden>
+              <b id="agentModel"></b><small>Fixed model and reasoning effort</small>
+              <h3>Commit prompt</h3><pre id="prompt"></pre>
+            </div>
+          </div></div>
+      </div>
+      <nav id="projects" aria-label="Repositories"></nav>
+      <details id="summary"><summary>All chat changes summary</summary><ul id="bullets"></ul></details>
+      <div class="tools">
+        <nav id="scopes"><button data-key="base">All chat changes</button><button data-key="reviewed">Since my last review</button><button data-key="last">Last turn</button></nav>
+        <select id="history" aria-label="Review history"><option value="">History</option></select>
+      </div>
+    </div>
+    <div id="issues"></div>
+    <div class="tools filter">
+      <input type="search" id="search" placeholder="Filter files…" aria-label="Filter files">
+      <small id="total"></small>
+      <select id="mode" aria-label="Diff layout"><option>Split</option><option>Unified</option></select>
+      <button id="expand">Expand all</button>
+    </div>
+    <div id="files"></div>
+    <footer>Checkpoints save your place. Commit applies to the entire selected chat revision in this repository.</footer>
+  </main>
+</div>
+<button id="range" hidden></button><div id="toast" role="status" hidden></div>
+<dialog id="conversation" aria-labelledby="destinationLabel">
+  <h1 id="destinationLabel">Open Changes in which chat?</h1>
+  <p>ChatGPT didn’t identify this tab’s conversation. Choose your current chat to stay there. This tab will remember it.</p>
+  <div id="destinations" class="tools"></div>
+  <p>If your chat is missing, ask it to open Agent Changes.</p>
+  <div class="tools"><button id="dismiss" autofocus>Cancel</button></div>
+</dialog>
+<dialog id="confirm">
+  <small>GPT-6.2 Sol · High</small>
+  <h1>Commit this chat?</h1>
+  <p id="proposal"></p>
+  <ul id="paths"></ul>
+  <p id="coverage"></p>
+  <p>Git verifies the full patch and creates one local commit if the checks pass. Other chats stay staged. Nothing is pushed.</p>
+  <div class="tools"><button id="cancel" autofocus>Cancel</button><button id="approve">Review &amp; commit</button></div>
+</dialog>
+</body>
+</html>
