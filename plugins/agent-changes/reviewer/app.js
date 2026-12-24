@@ -13,13 +13,7 @@ function saved(name, val) {
   } catch {return null;}
 }
 let focusId, checkout, peerOrigin;
-// The containing conversation stays fixed as the user explores other chats.
-// Do not infer it from the selected review, shared server, or another tab.
-let hostThread;
-const isThread=id=>typeof id==="string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
-function bindThread(id) {
-  hostThread=isThread(id)?id:"";
-}
+let canOpenFile=false;
 let panelTarget, enabledProjects;
 const requests = new Map();
 let serial = 0;
@@ -57,7 +51,6 @@ window.addEventListener("message",e=>{
     data?.method==="ui/notifications/tool-result"?data.params?._meta?.focus:null;
   if(data?.jsonrpc==="2.0" && incoming?.checkout){
     panelTarget=incoming;
-    if(isThread(incoming.thread)) bindThread(incoming.thread);
     if(enabledProjects && Object.hasOwn(enabledProjects,panelTarget.checkout) && !pending && !running) {
       checkout=panelTarget.checkout;
       focusId=panelTarget.chat;
@@ -211,44 +204,24 @@ function treeRow(f,entry,folders) {
   row.append(element("small",f.status || "",f.status || ""),link,copyButton(absolute(f.path),"Copy path"));
   branch.append(row);
 }
-function changesLink(f) {
-  const link=element("button","Changes ↗","native");
-  link.title="Open this file in ChatGPT’s built-in Changes tab";
-  link.onclick=async e=>{
+// The host's file bridge accepts an absolute path only. It cannot select a
+// working diff. Never navigate to a thread or ask the model to handle a click.
+function openFileButton(path) {
+  const button=element("button","Open file","native");
+  button.title="Open this file in ChatGPT. Choose Show changes there to compare edits.";
+  button.onclick=async e=>{
     e.preventDefault();
     e.stopPropagation();
-    if(!e.isTrusted || link.disabled) return;
-    const request={...ref(),path:f.path};
-    link.disabled=true;
+    if(!e.isTrusted || button.disabled || !canOpenFile) return;
+    button.disabled=true;
     try {
-      if(!hostThread && !await chooseConversation()) return;
-      await api("native-review",{...request,thread:hostThread});
-      toast("Requested ChatGPT Changes · "+f.path);
-    } catch(error) { note(error.message); }
-    finally {link.disabled=false;}
+      const result=await rpc("openai/files/open",{path});
+      if(result?.isError) throw Error("ChatGPT could not open the selected file.");
+    } catch(error) {
+      note("Open file failed. "+error.message);
+    } finally {button.disabled=false;}
   };
-  return link;
-}
-
-// New Tab and global launches can arrive with empty arguments. Never guess
-// which conversation hosts a manually opened panel.
-function chooseConversation() {
-  const dialog=$("conversation"), list=$("destinations");
-  list.replaceChildren();
-  for(const chat of chats.filter(c=>isThread(c.id))) {
-    const b=element("button",chat.title+" · "+chat.id.slice(-6));
-    b.onclick=()=>dialog.close(chat.id);
-    list.append(b);
-  }
-  dialog.returnValue="";
-  $("dismiss").onclick=()=>dialog.close("");
-  return new Promise(resolve=>{
-    dialog.onclose=()=>{
-      if(isThread(dialog.returnValue)) bindThread(dialog.returnValue);
-      resolve(!!hostThread);
-    };
-    dialog.showModal();
-  });
+  return button;
 }
 
 let tipTimer,tipRequest=0;
@@ -310,7 +283,9 @@ async function files() {
       copyButton(entry.dataset.file,"Copy path"));
     const stats = element("span");
     if (f.status) stats.append(element("em","+"+f.added), "  ", element("strong","−"+f.removed));
-    label.append(stats,changesLink(f));
+    label.append(stats);
+    if (canOpenFile && f.status!=="D" && scopes.includes(scope))
+      label.append(openFileButton(entry.dataset.file));
     entry.append(label);
     if (active.shared[f.path]) entry.append(element("div","Shared with "+active.shared[f.path].join(", "),"hunk"));
     entry.append(body);
@@ -505,7 +480,8 @@ $("theme").value=saved("theme") || "classic";
 $("theme").onchange=()=>document.documentElement.dataset.theme=saved("theme",$("theme").value) || $("theme").value;
 $("theme").onchange();
 async function start(){
-  await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.6.0"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.7.1"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");
   enabledProjects=config.choices;

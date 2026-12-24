@@ -75,7 +75,8 @@ class Viewer(unittest.TestCase):
             self.assertEqual(target, dict(changed=True, chat="A", thread="B", checkout=self.repo.output.name))
             listen.assert_not_called()
         self.assertFalse((self.repo.output/"viewer.json").exists())
-        for old in ("fetch(", "reviewKey", "BroadcastChannel", "repoView", "sessionStorage"):
+        for old in ("fetch(", "reviewKey", "BroadcastChannel", "repoView", "sessionStorage",
+                    "ui/message", "openai/message", "codex://threads/", "sendFollowUpMessage"):
             self.assertNotIn(old, component())
         with self.assertRaises(ValueError):
             self.workspace.action({"op": "pending"})
@@ -97,7 +98,7 @@ class Viewer(unittest.TestCase):
         # Service the headless host over stdio using the real app-only action handler.
         panel = Panel()
         panel.workspaces["test"] = self.workspace
-        with patch("server.os.startfile", create=True) as launch, subprocess.Popen(
+        with patch("os.startfile", create=True) as launch, subprocess.Popen(
                 ["node", str(Path(__file__).with_name("browser.cjs"))],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             try:
@@ -105,7 +106,8 @@ class Viewer(unittest.TestCase):
                 child.stdin.flush()
                 for line in child.stdout:
                     request = json.loads(line)
-                    self.assertIn(request["op"], ("list","refresh","prompt","file","native-review","preview","mark"))
+                    self.assertIn(request["op"], ("list","refresh","prompt","file","preview","mark"))
+                    self.assertNotIn("thread", request)
                     result = panel.call("tools/call", dict(name="review_action", arguments=request))
                     child.stdin.write(json.dumps(result).encode() + b"\n")
                     child.stdin.flush()
@@ -113,7 +115,4 @@ class Viewer(unittest.TestCase):
             finally:
                 if child.poll() is None:
                     child.kill()
-            self.assertEqual([c.args[0] for c in launch.call_args_list], [
-                f"codex://threads/{thread}?view=review&diffFilter=branch&path=lib%2Fextra.py"
-                for thread in ("22222222-2222-2222-2222-222222222222",
-                               "11111111-1111-1111-1111-111111111111")])
+            launch.assert_not_called()

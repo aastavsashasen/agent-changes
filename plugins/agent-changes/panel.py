@@ -14,7 +14,10 @@ from desktop import source
 from repository import discover, data_path
 from server import Workspace
 
-URI = "ui://agent-changes/review-v6.html"
+# Keep the advertised address stable across releases. A restored tab can
+# request the exact address it saw before the plugin was updated.
+URI = "ui://agent-changes/review-v7.html"
+PANEL_URIS = frozenset({URI, "ui://agent-changes/review-v6.html", "ui://agent-changes/review-v5.html"})
 RESOURCE = {"uri": URI, "name": "Agent Changes", "mimeType": "text/html;profile=mcp-app"}
 EMPTY = dict(type="object", properties={}, additionalProperties=False)
 TOOLS = [
@@ -28,7 +31,7 @@ TOOLS = [
          description="Private review controls for the local panel only.",
          inputSchema=dict(type="object", required=["op"], additionalProperties=False,
                           properties={k: {"type": "string"} for k in
-                                      ("op", "id", "revision", "project", "path", "scope", "token", "job", "checkout", "thread")}),
+                                      ("op", "id", "revision", "project", "path", "scope", "token", "job", "checkout")}),
          _meta={"ui": {"visibility": ["app"]}}),
     dict(name="agent_changes_home", title="Agent Changes", inputSchema=EMPTY,
          description="Open Agent Changes from the ChatGPT sidebar.",
@@ -116,7 +119,7 @@ class Panel:
             version = params.get("protocolVersion")
             return dict(protocolVersion=version if version in ("2025-03-26", "2025-06-18", "2025-11-25")
                         else "2025-11-25", capabilities=dict(tools={}, resources={}),
-                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.6.0"))
+                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.7.1"))
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -125,8 +128,8 @@ class Panel:
             return dict(resources=[RESOURCE])
         if method == "resources/templates/list":
             return {"resourceTemplates": []}
-        if method == "resources/read" and params["uri"] == URI:
-            return dict(contents=[dict(RESOURCE, text=component())])
+        if method == "resources/read" and params.get("uri") in PANEL_URIS:
+            return dict(contents=[dict(RESOURCE, uri=params["uri"], text=component())])
         if method == "tools/call":
             if params["name"] in ("open_agent_changes", "open_review_link", "agent_changes_home"):
                 focus = params.get("arguments", {})

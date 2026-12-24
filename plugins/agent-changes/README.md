@@ -12,13 +12,19 @@ Only local project chats can discover these local tools. A fresh CLI listing
 does not show which servers an already running ChatGPT desktop process loaded.
 After changing the installed package, fully quit and relaunch the desktop app.
 
-**Changes ↗** sends the Windows handler a fixed native review URL for the
-launching conversation. The desktop parser needs `diffFilter=branch` to pass
-along the encoded Git path. Chat selection only changes whose patch is read.
-Each reviewer tab keeps its own destination. Manually launched tabs with no
-conversation prompt for that destination once. The native app can reuse an
-existing tab and only focuses paths in its own comparison. Windows accepting
-the request cannot confirm the resulting focus.
+Keep the advertised panel address stable across releases. Older tabs and
+cached tool descriptions can still request review-v5.html or review-v6.html.
+Serve the current panel for these addresses and echo the requested URI.
+If a tab fails after an upgrade, finish active work before quitting ChatGPT
+from the system tray and reopening it. Closing one window may leave an old
+server running.
+
+**Open file** requires the host's experimental `openai/files` capability.
+A click calls [`openai/files/open`](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#opening-local-files)
+with the selected absolute path. This opens a file tab, where **Show changes**
+may be available. The interface accepts no Git view or line range. Use
+**Ctrl+Shift+G** on Windows for the separate repository review tab and select
+the file there. Never send a chat message or navigate to a thread as a fallback.
 
 For an optional private launch link, put the exact URL of your own guide
 ending in `/agent-changes.html?open=panel` in `panel-link.txt` in the enabled

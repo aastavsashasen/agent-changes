@@ -16,10 +16,16 @@ hosts the panel even when reviewing another chat. Never start a web server
 or launch an external editor. If the native tool is unavailable, use `main.py status` or `main.py diff` and show the relevant
 excerpts inline. Avoid exposing other chats' code in the reply.
 
-For an explicit native Changes request, call open_in_codex with target type
-review, the exact file path and the requested Git view. If no specific view
-is requested, use the Git-relative path and Branch view. Keep that
-review in front. The host controls whether it selects the requested file.
+File clicks use the desktop file control only. Never send a message,
+start a model, or open a thread link on behalf of a navigation click.
+
+Only when the user explicitly asks in chat to open native Changes, handle any pending automatic
+panel open. Then call open_in_codex with target type review, the exact
+Git-relative path and the requested Git view. Omit threadId. Never choose
+a conversation from a review owner or a cached tab. Check the checkout
+before opening. For working changes without an explicit view, use Git
+status to choose staged or unstaged. Keep the native review in front.
+Report a queued request as queued. The host controls file focus.
 
 Enable tracking only for an intended checkout with `enable`. Default mode
 uses trusted edit hooks. Optional `enable --receipts` reads local Codex logs

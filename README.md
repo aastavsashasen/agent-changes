@@ -52,12 +52,10 @@ per local checkout and branch. Run enable separately for another branch.
    [skill](plugins/agent-changes/skills/agent-changes/SKILL.md) to project guidance.
 2. Select a chat, then a repository if more than one is linked. Choose a file
    in the explorer. Copy a path or a reference to an original or proposed line.
-   Select code for a range reference. **Changes ↗** requests the file in
-   ChatGPT’s built-in Changes tab on Windows. The tab targets the conversation
-   that opened the reviewer. If a manual launch supplies no conversation ID,
-   pick your current chat once. The desktop app owns tab reuse, the Branch
-   comparison and file focus. A different checkout, a file absent from that
-   comparison or a repository with no first commit can prevent selection.
+   Select code for a range reference. On supported hosts, **Open file**
+   opens the current file in ChatGPT. Choose **Show changes** there when
+   available. For the repository-wide **Changes** tab on Windows, press
+   **Ctrl+Shift+G** and select the file. Neither action sends a prompt.
 3. Mark a checkpoint to compare further edits. The whole chat, changes since
    review, last editing turn and prior checkpoints remain separate views.
 4. Expand **All chat changes summary** for the full chat in this repository.
@@ -79,7 +77,9 @@ dependencies, isolated commits, and known limits.
 Review data includes titles, code snapshots, paths and patches. It is stored
 under `%LOCALAPPDATA%/AgentChanges/reviews` on Windows, or
 `~/.local/share/AgentChanges/reviews` otherwise. Keep these files private.
-No HTTP listener or browser session is created. Review code stays local until you authorize a model review. That action
+No HTTP listener or browser session is created. **Open file** passes the
+absolute path to the desktop app without starting a chat turn.
+A separately authorized commit review
 sends the selected Git patch to Codex via the signed-in CLI using
 `gpt-6.2-sol` at high reasoning effort. It requires model access, can use
 subscription quota, and fails closed if the model or CLI is unavailable.

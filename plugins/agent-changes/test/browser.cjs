@@ -35,24 +35,37 @@ const read = async()=>JSON.parse((await lines.next()).value);
       }});
     });
     await host.setContent('<style>body{margin:0}iframe{border:0;width:100%;height:100vh}</style><iframe></iframe>');
-    async function openPanel(thread) {
-      await host.evaluate(({html,thread})=>{
+    async function openPanel(thread,allow=true) {
+      await host.evaluate(({html,thread,allow})=>{
         const frame=document.querySelector("iframe");
+        window.sent=[];
         window.onmessage=async event=>{
           const {method,id,params}=event.data;
           if(method==="ui/notifications/initialized" && thread)
             event.source.postMessage({jsonrpc:"2.0",method:"ui/notifications/tool-input",
               params:{arguments:{checkout:"test",chat:"A",thread}}},"*");
           if(!id) return;
-          const result=method==="ui/initialize"?{}:await window.action(params.arguments);
+          let result;
+          if(method==="ui/initialize")
+            result={hostCapabilities:allow?{experimental:{"openai/files":{}}}:{}};
+          else if(method==="tools/call") result=await window.action(params.arguments);
+          else {
+            window.sent.push({method,params});
+            result=window.decline?{isError:true}:{};
+          }
           event.source.postMessage({jsonrpc:"2.0",id,result},"*");
         };
         frame.srcdoc=html;
-      },{html,thread});
+      },{html,thread,allow});
       const panel=host.frames()[1];
       await panel.waitForSelector("#chats button");
       return panel;
     }
+    const assertRequest=async panel=>{
+      const path=await panel.locator("#files details").nth(1).getAttribute("data-file");
+      assert.ok(path.replaceAll("\\","/").endsWith("/lib/extra.py"));
+      assert.deepEqual(await host.evaluate(()=>window.sent),[{method:"openai/files/open",params:{path}}]);
+    };
     const page=await openPanel("22222222-2222-2222-2222-222222222222");
     await page.waitForSelector(".cell");
     assert.equal(await page.locator("#chats button").count(),3);
@@ -80,7 +93,8 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await page.click("#tree button[title='lib/extra.py']");
     const file=page.locator("#files details").nth(1);
     await file.locator(".native").click();
-    await page.getByText("Requested ChatGPT Changes · lib/extra.py").waitFor();
+    await host.waitForFunction(()=>window.sent.length===1);
+    await assertRequest(page);
     assert.equal(await page.locator("#name").innerText(),"Chat A");
     assert.equal(await context.pages().length,1);
     const clipboard=()=>page.evaluate(()=>navigator.clipboard.readText());
@@ -141,12 +155,15 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await frame.locator("#chats button").filter({hasText:"Chat A"}).click();
     await frame.locator("#tree .leaf").nth(1).waitFor({timeout:9000});
     assert.equal(await frame.locator("#name").innerText(),"Chat A");
+    await host.evaluate(()=>{window.decline=true;});
     await frame.locator("#files .native").nth(1).click();
-    await frame.locator("#dismiss").click();
-    await frame.locator("#files .native").nth(1).click();
-    await frame.locator("#destinations button").filter({hasText:"Chat B"}).click();
-    await frame.getByText("Requested ChatGPT Changes · lib/extra.py").waitFor();
+    await frame.getByText(/Open file failed/).waitFor();
+    await assertRequest(frame);
     assert.equal(await frame.locator("#name").innerText(),"Chat A");
+    const noFiles=await openPanel(null,false);
+    await noFiles.locator("#files summary").first().waitFor();
+    assert.equal(await noFiles.locator("#files .native").count(),0);
+    assert.deepEqual(await host.evaluate(()=>window.sent),[]);
     assert.deepEqual(errors,[]);
   } finally {
     input.close();

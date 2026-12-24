@@ -8,7 +8,7 @@
 <body>
 <header>
   <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-  <b><i>±</i> Agent Changes</b><span id="repo"></span>
+  <b title="Agent Changes 0.7.1"><i>±</i> Agent Changes</b><span id="repo"></span>
   <small id="live">Connecting…</small>
   <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
   <button id="refresh">Refresh</button>
@@ -49,17 +49,10 @@
       <button id="expand">Expand all</button>
     </div>
     <div id="files"></div>
-    <footer>Checkpoints save your place. Commit applies to the entire selected chat revision in this repository.</footer>
+    <footer>Open ChatGPT’s Changes tab with Ctrl+Shift+G on Windows. Checkpoints save your place. Commit applies to the entire selected chat revision in this repository.</footer>
   </main>
 </div>
 <button id="range" hidden></button><div id="toast" role="status" hidden></div>
-<dialog id="conversation" aria-labelledby="destinationLabel">
-  <h1 id="destinationLabel">Open Changes in which chat?</h1>
-  <p>ChatGPT didn’t identify this tab’s conversation. Choose your current chat to stay there. This tab will remember it.</p>
-  <div id="destinations" class="tools"></div>
-  <p>If your chat is missing, ask it to open Agent Changes.</p>
-  <div class="tools"><button id="dismiss" autofocus>Cancel</button></div>
-</dialog>
 <dialog id="confirm">
   <small>GPT-6.2 Sol · High</small>
   <h1>Commit this chat?</h1>

@@ -176,24 +176,24 @@ class Desktop(unittest.TestCase):
         self.assertEqual(repo.git("show","HEAD:entry.py"), b"first\n")
         self.assertEqual(self.start,self.repo.head())
 
-    def test_native_review_routes_to_host_only(self):
-        from server import open_native_review
-        thread = "12345678-1234-abcd-aaaa-123456789012"
-        target = f"codex://threads/{thread}?view=review&diffFilter=branch&path="
-        request = dict(op="native-review", path="shared.txt", scope="base",
-                       thread=thread, **self.params)
+    def test_cached_panel_addresses_load_the_same_current_panel(self):
+        panel = Panel()
+        self.assertEqual(URI, "ui://agent-changes/review-v7.html")
+        expected = component()
+        for version in (5, 6, 7):
+            uri = f"ui://agent-changes/review-v{version}.html"
+            item, = panel.call("resources/read", {"uri": uri})["contents"]
+            self.assertEqual(item["uri"], uri)
+            self.assertEqual(item["text"], expected)
+        for uri in (URI + "?other", URI + "/../secret", "ui://other/review-v7.html", ""):
+            with self.assertRaises(LookupError):
+                panel.call("resources/read", {"uri": uri})
+
+    def test_obsolete_navigation_actions_are_unavailable(self):
         self.workspace.action(dict(op="list"))
-        with patch("server.os.startfile", create=True) as launch:
-            for override in (dict(path="missing.txt"), dict(path="../outside"),
-                             dict(thread=""), dict(thread=thread+"?view=other"),
-                             dict(revision="stale")):
-                with self.assertRaises(Conflict):
-                    self.workspace.action({**request, **override})
-            launch.assert_not_called()
-            self.assertTrue(self.workspace.action(request)["requested"])
-            launch.assert_called_once_with(target+"shared.txt")
-            open_native_review(self.repo, thread, "lib/a b#&é.txt")
-            launch.assert_called_with(target+"lib%2Fa%20b%23%26%C3%A9.txt")
+        for op in ("native-review", "review-target"):
+            with self.assertRaises(Conflict):
+                self.workspace.action(dict(op=op, path="shared.txt", scope="base", **self.params))
         self.assertFalse(self.workspace.agent.jobs)
 
     def test_global_and_thread_launch_without_arguments(self):
@@ -206,7 +206,7 @@ class Desktop(unittest.TestCase):
             result = panel.call("tools/call", dict(name=name, arguments={}))
             self.assertEqual(result["_meta"]["ui"]["resourceUri"], URI)
         action = next(t for t in tools if t["name"] == "review_action")
-        self.assertIn("thread", action["inputSchema"]["properties"])
+        self.assertNotIn("thread", action["inputSchema"]["properties"])
 
     def test_opt_in_link_only_opens_exact_checkout(self):
         link="https://docs.example.invalid/agent-changes.html?open=panel"
