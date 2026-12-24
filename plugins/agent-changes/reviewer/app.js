@@ -114,24 +114,106 @@ function cell(number, value, style, file, side) {
     element("span", sign+number, "num"), element("code", value.replace(/\n$/, "")));
   return c;
 }
-function* rows(data, split, file) {
-  for (const group of data) {
-    yield element("div", "−" + group[0][1] + "    +" + group[0][3], "hunk");
-    for (const [tag, a, old, b, next] of group) {
-      const same = tag === "equal";
-      if (split) {
-        for (let i=0; i<Math.max(old.length,next.length); i++) {
-          const e = element("div","","row");
-          e.append(cell(i<old.length ? a+i : null, old[i], !same && i<old.length ? "removed" : "",file,"old"),
-                   cell(i<next.length ? b+i : null, next[i], !same && i<next.length ? "added" : "",file,"new"));
-          yield e;
-        }
-      } else {
-        if (!same) for (let i=0;i<old.length;i++) yield cell(a+i, old[i], "removed",file,"old");
-        for (let i=0;i<next.length;i++) yield cell(b+i, next[i], same?"":"added",file,"new");
+function* rows(group, split, file) {
+  for (const [tag, a, old, b, next] of group) {
+    const same = tag === "equal";
+    if (split) {
+      for (let i=0; i<Math.max(old.length,next.length); i++) {
+        const e = element("div","","row");
+        e.append(cell(i<old.length ? a+i : null, old[i], !same && i<old.length ? "removed" : "",file,"old"),
+                 cell(i<next.length ? b+i : null, next[i], !same && i<next.length ? "added" : "",file,"new"));
+        yield e;
       }
+    } else {
+      if (!same) for (let i=0;i<old.length;i++) yield cell(a+i, old[i], "removed",file,"old");
+      for (let i=0;i<next.length;i++) yield cell(b+i, next[i], same?"":"added",file,"new");
     }
   }
+}
+
+// Each gap is bounded by two independently numbered sides of the diff.
+// Inserting a line in an earlier change offsets only the proposed side.
+function sections({groups,total}) {
+  const parts=[];
+  let a=1,b=1;
+  for(const group of groups) {
+    const count=group[0][3]-b;
+    if(count) parts.push({a,b,count,down:parts.length>0,up:true});
+    parts.push(group);
+    const [,i,old,k,next]=group.at(-1);
+    a=i+old.length;
+    b=k+next.length;
+  }
+  if(groups.length && b<=total) parts.push({a,b,count:total-b+1,down:true,up:false});
+  return parts;
+}
+
+function gapBar(model,gap) {
+  const bar=element("div","","gap");
+  const {a,b,count}=gap;
+  const edge=!gap.down?" above":!gap.up?" below":"";
+  bar.append(element("span",count+(count===1?" hidden line":" hidden lines")+edge));
+  if(model.legacy) {
+    // Old servers omit the text, even when the new toolbar is already visible.
+    if(model.canOpen) {
+      const open=openFileButton(model.file);
+      open.title="Open the current file in ChatGPT. The saved review may differ.";
+      bar.append(open);
+    }
+    return bar;
+  }
+  const add=(direction,amount,label,title)=>{
+    const button=element("button",label);
+    button.title=title;
+    button.setAttribute("aria-label",title);
+    button.onclick=async()=>{
+      for(const item of bar.querySelectorAll("button")) item.disabled=true;
+      const offset=direction==="up"?count-amount:0;
+      try {
+        const text=await api("context",{...model.request,start:b+offset,count:amount});
+        if(!bar.isConnected) return;
+        if(!Array.isArray(text) || text.length!==amount) throw Error("Refresh the review to load these lines.");
+        const visible=[["equal",a+offset,text,b+offset,text]];
+        const parts=[visible];
+        if(amount<count) {
+          if(offset) parts.unshift({...gap,count:count-amount});
+          else parts.push({...gap,a:a+amount,b:b+amount,count:count-amount});
+        }
+        const fragment=document.createDocumentFragment();
+        for(const part of parts) {
+          if(part===visible) {
+            let rendered=0;
+            for(const line of rows(visible,layout.value==="Split",model.file)) {
+              fragment.append(line);
+              if(++rendered%450===0) {
+                bar.firstChild.textContent="Expanding "+rendered+" of "+amount;
+                await new Promise(requestAnimationFrame);
+                if(!bar.isConnected) return;
+              }
+            }
+          } else fragment.append(gapBar(model,part));
+        }
+        // Replace only this gap. The other files and their fold states stay put.
+        const anchor=bar.nextElementSibling;
+        const top=anchor?.getBoundingClientRect().top;
+        model.parts.splice(model.parts.indexOf(gap),1,...parts);
+        bar.replaceWith(fragment);
+        if(direction==="up" && anchor) window.scrollBy(0,anchor.getBoundingClientRect().top-top);
+      } catch(error) {
+        if(bar.isConnected) bar.replaceWith(gapBar(model,gap));
+        toast(error.message);
+      }
+    };
+    bar.append(button);
+  };
+  bar.updateStep=()=>{
+    if(!bar.querySelector("button:disabled")) bar.replaceWith(gapBar(model,gap));
+  };
+  const n=Math.min(count,Number($("step").value));
+  if(gap.down && (n<count || !gap.up)) add("down",n,"↓ "+n,"Expand "+n+" below the previous change");
+  if(n<count || !edge) add("all",count,"Expand all","Expand all "+count+" hidden "+(count===1?"line":"lines"));
+  if(gap.up && (n<count || !gap.down)) add("up",n,"↑ "+n,"Expand "+n+" above the next change");
+  return bar;
 }
 const closestCell=node=>(node?.nodeType===1 ? node : node?.parentElement)?.closest(".cell[data-line]");
 document.addEventListener("selectionchange",()=>{
@@ -154,29 +236,66 @@ document.addEventListener("selectionchange",()=>{
   btn.hidden=false;
 });
 $("range").onmousedown=e=>e.preventDefault();
-async function renderFile(body,path) {
-  if (body.childElementCount) return;
-  body.append(element("p","Loading changes…","hunk"));
-  try {
-    const file=absolute(path);
-    const groups=await api("file",{...ref(),path});
-    if (!body.isConnected) return;
-    body.replaceChildren();
-    if (!groups.length) body.append(element("p","Empty file or metadata change","hunk"));
-    const stream = rows(groups,layout.value==="Split",file);
-    function batch() {
-      const fragment = document.createDocumentFragment();
-      for (let i=0;i<450;i++) {
-        const line = stream.next();
-        if (line.done) { body.append(fragment); return; }
-        fragment.append(line.value);
-      }
-      const more = element("button","Show more lines","more");
-      more.onclick = () => {more.remove();batch();};
-      body.append(fragment,more);
+const loaded=new WeakMap();
+function paint(body,model) {
+  const split=layout.value==="Split";
+  function* stream() {
+    // The open iterator may outlive a gap that has since been expanded.
+    for(const part of model.parts.slice()) {
+      if(Array.isArray(part)) yield* rows(part,split,model.file);
+      else yield gapBar(model,part);
     }
-    batch();
-  } catch(e) {body.textContent=e.message;}
+  }
+  // Unified uses two rows for a replacement that takes one row in Split.
+  // Once the whole file is visible, switching layouts must keep its tail.
+  const initialRows=model.complete ? Infinity : Math.max(450,body.childElementCount);
+  body.replaceChildren();
+  if(!model.parts.length) body.append(element("p","Empty file or metadata change","hunk"));
+  const lines=stream();
+  function batch(limit=450) {
+    const fragment=document.createDocumentFragment();
+    for(let i=0;i<limit;i++) {
+      const line=lines.next();
+      if(line.done) {model.complete=true;body.append(fragment);return;}
+      fragment.append(line.value);
+    }
+    const more=element("button","Show more lines","more");
+    more.onclick=()=>{more.remove();batch();};
+    body.append(fragment,more);
+  }
+  batch(initialRows);
+}
+let preferredContext;
+function setCompatibility(legacy) {
+  if(legacy===$("context").disabled) return;
+  if(legacy) preferredContext=$("context").value;
+  $("context").value=legacy?"4":preferredContext;
+  $("context").disabled=$("step").disabled=legacy;
+  $("compat").hidden=!legacy;
+}
+async function renderFile(body,path) {
+  const context=Number($("context").value);
+  const current=loaded.get(body);
+  if(current?.context===context) return;
+  const model={context,file:absolute(path),request:{...ref(),path},
+    canOpen:!!body.parentElement.querySelector("summary .native")};
+  loaded.set(body,model);
+  if(!body.childElementCount) body.append(element("p","Loading changes…","hunk"));
+  try {
+    const response=await api("file",{...model.request,context});
+    if(!body.isConnected || loaded.get(body)!==model) return;
+    // Old responses contain four-line hunks with no file length. We can
+    // identify leading and internal gaps, but cannot infer a trailing gap.
+    model.legacy=Array.isArray(response);
+    setCompatibility(model.legacy);
+    if(!model.legacy && context!==Number($("context").value)) return renderFile(body,path);
+    model.parts=sections(model.legacy?{groups:response,total:0}:response);
+    paint(body,model);
+  } catch(e) {
+    if(loaded.get(body)!==model) return;
+    loaded.delete(body);
+    body.textContent=e.message;
+  }
 }
 function treeRow(f,entry,folders) {
   let branch=$("tree"), prefix="";
@@ -273,11 +392,12 @@ async function files() {
   const filtered = list.filter(f=>f.path.toLowerCase().includes(search)).sort((a,b)=>a.path.localeCompare(b.path));
   $("total").textContent = scopes.includes(scope) ? totals(filtered) : filtered.length + " files";
   $("fileCount").textContent=filtered.length;
-  $("expand").textContent = "Expand all";
+  $("expand").textContent = "Expand all files";
   if (!filtered.length) box.append(element("p",search ? "No matching files" :
     scope==="reviewed" ? "All caught up. No new changes since your checkpoint." : "No changes in this view.","empty"));
   for (const f of filtered) {
     const entry=element("details"), label=element("summary"), body=element("div");
+    entry.dataset.path=f.path;
     entry.dataset.file=absolute(f.path);
     label.append(element("small",f.status || "",f.status || ""),element("b",f.path),
       copyButton(entry.dataset.file,"Copy path"));
@@ -458,13 +578,35 @@ $("approve").onclick=async e=>{
 $("refresh").onclick=()=>refresh("refresh");
 $("mark").onclick=()=>refresh("mark");
 $("expand").onclick=()=>{
-  const open=$("expand").textContent==="Expand all";
+  const open=$("expand").textContent==="Expand all files";
   for (const row of $("files").children) row.open=open;
-  $("expand").textContent=open?"Collapse all":"Expand all";
+  $("expand").textContent=open?"Collapse all files":"Expand all files";
 };
 for (const b of $("scopes").children) b.onclick=()=>{scope=b.dataset.key;render();};
 $("history").onchange=e=>{scope=e.target.value || "base";render();};
-$("search").oninput=layout.onchange=()=>files().catch(e=>note(e.message));
+$("search").oninput=()=>files().catch(e=>note(e.message));
+new ResizeObserver(([entry])=>{
+  document.documentElement.style.setProperty("--bar-height",entry.target.offsetHeight+"px");
+}).observe($("diffBar"));
+for(const id of ["context","step"]) {
+  const pref=saved(id);
+  if(Array.from($(id).options).some(o=>o.value===pref)) $(id).value=pref;
+  $(id).onchange=()=>{
+    saved(id,$(id).value);
+    if(id==="context") {
+      for(const entry of $("files").querySelectorAll("details[open]"))
+        renderFile(entry.lastElementChild,entry.dataset.path);
+    } else {
+      for(const bar of $("files").querySelectorAll(".gap")) bar.updateStep?.();
+    }
+  };
+}
+layout.onchange=()=>{
+  for(const entry of $("files").querySelectorAll("details")) {
+    const body=entry.lastElementChild,model=loaded.get(body);
+    if(model?.parts) paint(body,model);
+  }
+};
 function sidebar(visible) {
   $("layout").classList.toggle("collapsed",!visible);
   $("toggle").setAttribute("aria-expanded",String(visible));
@@ -476,11 +618,10 @@ $("toggle").onclick=()=>{
   sidebar(visible);
   saved("sidebar",visible?"visible":"hidden");
 };
-$("theme").value=saved("theme") || "classic";
-$("theme").onchange=()=>document.documentElement.dataset.theme=saved("theme",$("theme").value) || $("theme").value;
-$("theme").onchange();
+$("theme").value="classic";
+$("theme").onchange=()=>{document.documentElement.dataset.theme=$("theme").value;};
 async function start(){
-  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.7.1"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.8.1"},appCapabilities:{},protocolVersion:"2026-01-26"});
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");

@@ -22,11 +22,15 @@ def linked_repo(key, root):
     return repo
 
 
-def groups(pair):
+def groups(pair, context=None):
+    """Older open tabs expect a bare list. New tabs need the trailing gap too."""
+    if context is not None and (type(context) is not int or not 0 <= context <= 100):
+        raise Conflict("Choose 0 to 100 lines of context.")
     a, b = (lines(pair[side]) for side in ("before", "after"))
     matcher = SequenceMatcher(None, a, b)
-    return [[[tag, i + 1, a[i:j], k + 1, b[k:l]] for tag, i, j, k, l in group]
-            for group in matcher.get_grouped_opcodes(4)]
+    hunks = [[[tag, i + 1, a[i:j], k + 1, b[k:l]] for tag, i, j, k, l in group]
+             for group in matcher.get_grouped_opcodes(4 if context is None else context)]
+    return hunks if context is None else dict(groups=hunks, total=len(b))
 
 
 class Workspace:
@@ -94,7 +98,7 @@ class Workspace:
                 self.cache = data
                 self.next = time.monotonic() + 4
                 return data
-            if op != "file" or not self.cache:
+            if op not in ("file", "context") or not self.cache:
                 raise Conflict("Unknown request")
             task = self.state["tasks"][request["id"]]
             if request["revision"] != revision(task):
@@ -104,6 +108,15 @@ class Workspace:
                 files = view(task, scope)
             else:
                 files = task["history"][scope]["files"]
+            if op == "context":
+                # Keep context in the same revision and scope as the diff, even
+                # when another chat has since changed this file on disk.
+                text = lines(files[request["path"]]["after"])
+                start, count = request["start"], request["count"]
+                if (type(start) is not int or type(count) is not int or
+                        start < 1 or count < 1 or start - 1 + count > len(text)):
+                    raise Conflict("Invalid line range. Refresh the review.")
+                return text[start - 1:start - 1 + count]
             if "path" not in request:
                 return list(files)
-            return groups(files[request["path"]])
+            return groups(files[request["path"]], request.get("context"))

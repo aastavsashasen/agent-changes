@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "engine")]
 from changes import edits_for
 from repository import Repository
 from panel import Panel, component
-from server import Workspace
+from server import Workspace, groups
 from tracker import ingest, transaction
 
 
@@ -31,11 +31,17 @@ class Viewer(unittest.TestCase):
                  "-c", "core.hooksPath=no-hooks", "-c", "commit.gpgsign=false",
                  "commit", "-qm", "Initial", "--allow-empty")
         with transaction(repo) as state:
+            original = "".join(f"line {n}\n" for n in range(1, 631))
             for id in "ABC":
                 owner = "11111111-1111-1111-1111-111111111111" if id=="B" else id
                 state["streams"][owner] = dict(title="Chat " + id, turn="1")
-                (root / (id + ".py")).write_bytes(b"first\n")
-                ingest(repo, state, owner, "1", {id + ".py": edits_for(None, "first\n")})
+                before = original if id == "C" else "first\n"
+                (root / (id + ".py")).write_bytes(before.encode())
+                ingest(repo, state, owner, "1", {id + ".py": edits_for(None, before)})
+            # An extra line in the first change shifts all subsequent line numbers.
+            after = original.replace("line 27\n", "one\ntwo\n").replace("line 97\n", "three\n")
+            (root / "C.py").write_bytes(after.encode())
+            ingest(repo, state, "C", "2", {"C.py": edits_for(original, after)})
             (root / "lib").mkdir()
             (root / "lib/extra.py").write_bytes(b"new\nmore\n")
             (root / "A.py").write_bytes(b"second\n")
@@ -59,6 +65,41 @@ class Viewer(unittest.TestCase):
         marked = w.action(dict(info, op="mark"))
         self.assertEqual(next(c for c in marked["chats"] if c["id"] == "A")["scopes"]["reviewed"], [])
         self.assertEqual(self.repo.git("diff","--cached","--name-only"),b"A.py\nlib/extra.py\n")
+
+    def test_context_in_changed_files_and_checkpoints(self):
+        w = self.workspace
+        data = w.action(dict(op="list"))
+        rev = next(c["revision"] for c in data["chats"] if c["id"] == "C")
+        ref = dict(id="C", revision=rev, scope="last", path="C.py")
+        diff = w.action(dict(ref, op="file", context=5))
+        self.assertEqual(diff["total"], 631)
+        self.assertEqual([group[0][3] for group in diff["groups"]], [22, 93])
+        self.assertNotIn("line 60\n", [line for group in diff["groups"] for op in group for line in op[4]])
+        self.assertEqual(len(w.action(dict(ref, op="file", context=50))["groups"]), 1)
+        self.assertIsInstance(w.action(dict(ref, op="file")), list)
+        for invalid in [-1, 101, "5", True, 0.5]:
+            with self.assertRaises(ValueError):
+                w.action(dict(ref, op="file", context=invalid))
+        w.action(dict(op="mark", id="C", revision=rev))
+        (self.repo.root / "C.py").write_bytes(b"other chat\n")
+        read = dict(ref, op="context", start=34, count=59)
+        expected = [f"line {n}\n" for n in range(33, 92)]
+        self.assertEqual(w.action(read), expected)
+        self.assertEqual(w.action(dict(read, scope=rev)), expected)
+        for override in (dict(start=0), dict(count=-1), dict(start=True), dict(count=599),
+                         dict(path="../private"), dict(id="A"), dict(revision="stale"), dict(scope="reviewed")):
+            with self.assertRaises((KeyError, ValueError)):
+                w.action({**read, **override})
+
+    def test_context_at_file_edges(self):
+        for before, after in [(None, "new\n"), ("removed\n", None),
+                              ("a\nb\n", "a\nb\nc\n"), ("a\nb\n", "b\n")]:
+            data = groups(dict(before=before, after=after), 0)
+            self.assertEqual(data["total"], len((after or "").splitlines()))
+            self.assertEqual(len(data["groups"]), 1)
+            for tag, _, old, _, new in data["groups"][0]:
+                if tag == "equal":
+                    self.assertEqual((old, new), ([], []))
 
     def test_native_only(self):
         from contextlib import redirect_stderr
@@ -106,7 +147,7 @@ class Viewer(unittest.TestCase):
                 child.stdin.flush()
                 for line in child.stdout:
                     request = json.loads(line)
-                    self.assertIn(request["op"], ("list","refresh","prompt","file","preview","mark"))
+                    self.assertIn(request["op"], ("list","refresh","prompt","file","context","preview","mark"))
                     self.assertNotIn("thread", request)
                     result = panel.call("tools/call", dict(name="review_action", arguments=request))
                     child.stdin.write(json.dumps(result).encode() + b"\n")

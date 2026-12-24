@@ -56,12 +56,23 @@ per local checkout and branch. Run enable separately for another branch.
    opens the current file in ChatGPT. Choose **Show changes** there when
    available. For the repository-wide **Changes** tab on Windows, press
    **Ctrl+Shift+G** and select the file. Neither action sends a prompt.
-3. Mark a checkpoint to compare further edits. The whole chat, changes since
+3. Use the pinned toolbar to switch **Unified** and **Split** or change
+   **Context** (unchanged lines on each side, initially 5). In a gap, use
+   **↓** to read on from the upper change or **↑** to read back from the
+   lower change. **Expand by** sets the step, initially 20 lines.
+   At the beginning of a file, **↑** reveals the preceding lines. At the
+   end, **↓** reveals the following lines, even for a single remaining line.
+   **Expand all** reveals just that gap. Changing Context resets the gaps.
+   Every new panel starts in **Original**. You can switch themes while reviewing.
+   If the toolbar reports an older process, context is fixed at four lines.
+   Use **Open file** for the current working copy until active tasks finish.
+   Then quit ChatGPT from the tray and reopen it to load the new process.
+4. Mark a checkpoint to compare further edits. The whole chat, changes since
    review, last editing turn and prior checkpoints remain separate views.
-4. Expand **All chat changes summary** for the full chat in this repository.
+5. Expand **All chat changes summary** for the full chat in this repository.
    Hover over or focus **?** next to Commit for the fixed model and the
    actual prompt, including the proposed patch or disclosed excerpts.
-5. To authorize a local commit, return to **All chat changes**, choose
+6. To authorize a local commit, return to **All chat changes**, choose
    **Commit**, check the complete list and press **Review & commit**.
    This separate confirmation authorizes one exact staged revision in one
    repository. The agent sees the patch and shared path names. It can decline

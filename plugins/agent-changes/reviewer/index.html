@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="classic">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Agent Changes</title>
@@ -8,11 +8,25 @@
 <body>
 <header>
   <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-  <b title="Agent Changes 0.7.1"><i>±</i> Agent Changes</b><span id="repo"></span>
+  <b title="Agent Changes 0.8.1"><i>±</i> Agent Changes</b><span id="repo"></span>
   <small id="live">Connecting…</small>
   <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
   <button id="refresh">Refresh</button>
 </header>
+<div id="diffBar" role="group" aria-label="Diff settings">
+  <label>View <select id="mode" aria-label="Diff layout"><option>Split</option><option>Unified</option></select></label>
+  <label title="Unchanged lines before and after each change">Context
+    <select id="context" aria-label="Context lines">
+      <option>0</option><option>1</option><option>3</option><option>4</option><option selected>5</option><option>10</option><option>20</option><option>50</option><option>100</option>
+    </select>
+  </label>
+  <label title="Lines to reveal with each arrow">Expand by
+    <select id="step" aria-label="Lines per expansion">
+      <option>1</option><option>5</option><option>10</option><option selected>20</option><option>30</option><option>50</option><option>100</option>
+    </select>
+  </label>
+  <small id="compat" role="status" hidden>Older plugin process · Restart ChatGPT after active tasks finish to expand lines.</small>
+</div>
 <div id="notice" role="status" hidden></div>
 <div id="choose" hidden><h1>Choose an enabled project</h1></div>
 <div id="layout">
@@ -45,8 +59,7 @@
     <div class="tools filter">
       <input type="search" id="search" placeholder="Filter files…" aria-label="Filter files">
       <small id="total"></small>
-      <select id="mode" aria-label="Diff layout"><option>Split</option><option>Unified</option></select>
-      <button id="expand">Expand all</button>
+      <button id="expand">Expand all files</button>
     </div>
     <div id="files"></div>
     <footer>Open ChatGPT’s Changes tab with Ctrl+Shift+G on Windows. Checkpoints save your place. Commit applies to the entire selected chat revision in this repository.</footer>

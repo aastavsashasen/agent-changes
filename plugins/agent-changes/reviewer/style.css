@@ -8,7 +8,7 @@ main{padding:24px clamp(12px,2.4vw,34px);min-width:0}#top{background:var(--bg);b
 #files details{margin:0 0 12px;border:1px solid var(--line);border-radius:9px;overflow:clip}summary{padding:12px;list-style:none;font-weight:590;overflow-wrap:anywhere}summary:before{content:"›";font-size:18px;color:var(--muted)}details[open]>summary:before{transform:rotate(90deg)}summary span{margin-left:auto;white-space:nowrap;font:13px monospace}em{font-style:normal;color:var(--green)}strong{font-weight:normal;color:var(--red)}#files details[open] summary{background:var(--soft);position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line)}
 .row{display:grid;grid-template-columns:1fr 1fr}.one{grid-template-columns:1fr}.cell{min-width:0;display:grid;grid-template-columns:48px 1fr;font:13px/1.65 Consolas,monospace}.cell+.cell{border-left:1px solid var(--line)}.cell code{padding:0 8px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}.num{text-align:right;padding-right:9px;color:var(--muted);user-select:none;border-right:1px solid var(--line)}.added{background:var(--add)}.removed{background:var(--del)}.hunk{background:var(--soft);padding:6px 13px;color:var(--muted);font:12px monospace}.empty{padding:38px 14px;text-align:center;background:var(--soft);border-radius:10px;color:var(--muted)}footer{margin:22px 0}#files .more{margin:10px}
 @media(max-width:900px){#layout{display:block}aside{padding:8px 12px}#chats{display:flex;overflow:auto}#chats button{min-width:205px;max-width:320px}#others{margin-top:4px}#others summary{padding:3px 10px}h2{margin-bottom:4px}main{padding-top:16px}#history{margin-left:0}header{padding:10px 14px}.filter input{width:140px}.cell{grid-template-columns:39px 1fr}#scopes button{padding:6px 7px}#repo{border:0;padding:0}}
-@media(prefers-color-scheme:dark){:root[data-theme=classic]{color-scheme:dark;--ink:#e6eeef;--muted:#adbdc8;--line:#36444c;--soft:#1c252c;--bg:#121a20;--tint:#153c34;--accent:#7de4c0;--green:#77d6a1;--red:#fd9b9f;--add:#14352c;--del:#41242e;--warn:#4a3c21}}
+:root[data-theme=classic]{color-scheme:dark;--ink:#e6eeef;--muted:#adbdc8;--line:#36444c;--soft:#1c252c;--bg:#121a20;--tint:#153c34;--accent:#7de4c0;--green:#77d6a1;--red:#fd9b9f;--add:#14352c;--del:#41242e;--warn:#4a3c21}
 
 
 [hidden],#layout.collapsed aside{display:none!important}
@@ -71,3 +71,31 @@ dialog::backdrop{background:#060b157d}dialog .tools{justify-content:end}
 #tip h3{font-size:12px;margin:12px 0 4px}
 #prompt{background:var(--soft);margin:0;padding:10px;max-height:min(43vh,380px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:12px/1.6 Consolas,monospace;border-radius:7px}
 @media(max-width:900px){#tip{position:fixed;top:8vh;right:4vw;width:92vw}}
+
+html{--bar-height:49px;scroll-padding-top:var(--bar-height)}
+#diffBar{
+  position:sticky;top:0;z-index:5;display:flex;align-items:center;flex-wrap:wrap;
+  padding:8px clamp(12px,2vw,22px);gap:6px 20px;background:var(--soft);
+  border-bottom:1px solid var(--line);box-shadow:0 2px 5px #0001
+}
+#diffBar label{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px;font-weight:550}
+#diffBar select{color:var(--ink);padding:4px 7px;font-variant-numeric:tabular-nums}
+#diffBar select:focus-visible{outline:2px solid var(--accent)}
+#files details[open] summary{top:var(--bar-height)}
+#files .gap{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px;
+  background:var(--soft);color:var(--muted);font:12px/1.5 "Segoe UI",system-ui,sans-serif;
+  padding:5px 8px;border-block:1px solid var(--line);font-variant-numeric:tabular-nums
+}
+.gap span{margin-right:8px}
+.gap button{padding:3px 9px;font-size:12px;color:var(--accent);background:var(--bg);border-radius:6px}
+.gap button:hover{background:var(--tint)}
+@media(min-width:901px){aside{top:var(--bar-height);max-height:calc(100vh - var(--bar-height))}}
+@media(max-width:540px){
+  #diffBar{gap:4px 12px;padding:6px 12px}
+  #diffBar label{flex:1;display:grid;gap:2px;font-size:11px}
+  #diffBar select{min-width:0;width:100%;font-size:12px}
+  #files .gap{gap:4px;padding:5px 3px}
+  .gap span{margin-right:2px}
+  .gap button{padding:3px 6px}
+}

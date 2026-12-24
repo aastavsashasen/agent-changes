@@ -31,7 +31,10 @@ TOOLS = [
          description="Private review controls for the local panel only.",
          inputSchema=dict(type="object", required=["op"], additionalProperties=False,
                           properties={k: {"type": "string"} for k in
-                                      ("op", "id", "revision", "project", "path", "scope", "token", "job", "checkout")}),
+                                      ("op", "id", "revision", "project", "path", "scope", "token", "job", "checkout")}
+                          | {"context": {"type": "integer", "minimum": 0, "maximum": 100},
+                             "start": {"type": "integer", "minimum": 1},
+                             "count": {"type": "integer", "minimum": 1}}),
          _meta={"ui": {"visibility": ["app"]}}),
     dict(name="agent_changes_home", title="Agent Changes", inputSchema=EMPTY,
          description="Open Agent Changes from the ChatGPT sidebar.",
@@ -119,7 +122,7 @@ class Panel:
             version = params.get("protocolVersion")
             return dict(protocolVersion=version if version in ("2025-03-26", "2025-06-18", "2025-11-25")
                         else "2025-11-25", capabilities=dict(tools={}, resources={}),
-                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.7.1"))
+                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.8.1"))
         if method == "ping":
             return {}
         if method == "tools/list":
