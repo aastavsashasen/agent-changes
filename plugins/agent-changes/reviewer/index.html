@@ -8,23 +8,34 @@
 <body>
 <header>
   <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-  <b title="Agent Changes 0.8.1"><i>±</i> Agent Changes</b><span id="repo"></span>
-  <small id="live">Connecting…</small>
+  <b title="Agent Changes 0.8.3"><i>±</i> Agent Changes</b><span id="repo"></span>
+  <small id="live" title="Last loaded. Select a chat or press Refresh to see newer edits.">Connecting…</small>
   <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
-  <button id="refresh">Refresh</button>
+  <button id="refresh" title="Load current changes for all chats">Refresh</button>
 </header>
 <div id="diffBar" role="group" aria-label="Diff settings">
-  <label>View <select id="mode" aria-label="Diff layout"><option>Split</option><option>Unified</option></select></label>
-  <label title="Unchanged lines before and after each change">Context
+  <div class="setting">
+    <label for="mode">View</label>
+    <button class="settingHelp" type="button" aria-label="About View" aria-describedby="viewTip">?</button>
+    <span id="viewTip" role="tooltip" hidden>Split shows the original and edited code side by side. Unified shows both in one column.</span>
+    <select id="mode" aria-label="Diff layout"><option>Split</option><option>Unified</option></select>
+  </div>
+  <div class="setting">
+    <label for="context">Context</label>
+    <button class="settingHelp" type="button" aria-label="About Context" aria-describedby="contextTip">?</button>
+    <span id="contextTip" role="tooltip" hidden>How many unchanged lines to show before and after each edit.</span>
     <select id="context" aria-label="Context lines">
       <option>0</option><option>1</option><option>3</option><option>4</option><option selected>5</option><option>10</option><option>20</option><option>50</option><option>100</option>
     </select>
-  </label>
-  <label title="Lines to reveal with each arrow">Expand by
+  </div>
+  <div class="setting">
+    <label for="step">Expand by</label>
+    <button class="settingHelp" type="button" aria-label="About Expand by" aria-describedby="stepTip">?</button>
+    <span id="stepTip" role="tooltip" hidden>How many hidden lines to reveal each time you click ↑ or ↓.</span>
     <select id="step" aria-label="Lines per expansion">
       <option>1</option><option>5</option><option>10</option><option selected>20</option><option>30</option><option>50</option><option>100</option>
     </select>
-  </label>
+  </div>
   <small id="compat" role="status" hidden>Older plugin process · Restart ChatGPT after active tasks finish to expand lines.</small>
 </div>
 <div id="notice" role="status" hidden></div>

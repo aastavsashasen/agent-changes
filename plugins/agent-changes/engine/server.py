@@ -75,11 +75,10 @@ class Workspace:
             if op in ("list", "refresh", "mark"):
                 if repo.git("symbolic-ref", "-q", "HEAD").decode().strip() != repo.branch:
                     raise Conflict("Your branch changed. Reopen Agent Changes on the new branch.")
+                if op == "mark":
+                    return self.mark(request)
                 with transaction(repo) as state:
                     sync(repo, state, self.home)
-                    if op == "mark":
-                        run(repo, state, parser().parse_args(
-                            ["--chat", request["id"], "mark", request["revision"]]))
                     data = catalog(repo, state)
                     data.update(repo=repo.root.name, root=str(repo.root), branch=repo.branch.removeprefix("refs/heads/"),
                                 mode="Local receipts" if self.home else "Hooks")
@@ -120,3 +119,22 @@ class Workspace:
             if "path" not in request:
                 return list(files)
             return groups(files[request["path"]], request.get("context"))
+
+    def mark(self, request):
+        """Validate the live revision, but update only this checkpoint in the open snapshot."""
+        chat, digest = request["id"], request["revision"]
+        current = next((c for c in self.cache["chats"] if c["id"] == chat), None) if self.cache else None
+        if not current or current["revision"] != digest:
+            raise Conflict("The review changed. Refresh before marking it.")
+        with transaction(self.repo) as state:
+            sync(self.repo, state, self.home)
+            run(self.repo, state, parser().parse_args(["--chat", chat, "mark", digest]))
+            checkpoint = state["tasks"][chat]["history"][digest]
+        task = self.state["tasks"][chat]
+        task.setdefault("history", {})[digest] = checkpoint
+        for rec in task["files"].values():
+            rec["reviewed"] = rec["after"]
+        current["scopes"]["reviewed"] = []
+        current["history"] = [{"id": key, "time": entry["time"]} for key, entry in task["history"].items()]
+        self.next = 0
+        return self.cache

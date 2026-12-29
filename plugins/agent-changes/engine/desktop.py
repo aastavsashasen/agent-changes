@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 
-from changes import Conflict, edits_for, new_task, revision, view
+from changes import Conflict, edits_for, new_task, view
 from repository import discover
 from tracker import ingest, sync, transaction
 
@@ -116,19 +116,6 @@ def observe(repo, state, event):
         ingest(repo, state, chat, turn, changes)
 
 
-def stop_request(state, event):
-    chat = event["session_id"]
-    task = state["tasks"].get(chat)
-    if event.get("stop_hook_active") or not task or not (view(task) or task["errors"] or task["staged"]):
-        return {}
-    if task.get("opened") == [event.get("turn_id"), revision(task)]:
-        return {}
-    return dict(decision="block", reason=(
-        "This chat has pending changes. Open Agent Changes in ChatGPT now. "
-        "Use the plugin's open --if-changed command and open_agent_changes panel. "
-        "If unavailable, show the relevant diff in chat. Do not repeat the review."))
-
-
 def dispatch(args):
     if args.action == "hook":
         event = json.load(sys.stdin)
@@ -141,9 +128,10 @@ def dispatch(args):
             return {} if stopped else None
         home = source(repo)
         if stopped:
+            # Finish tracking even when the user leaves the same review open.
             with transaction(repo) as state:
                 sync(repo, state, home)
-                return stop_request(state, event)
+            return {}
         if home and event["hook_event_name"] != "PostToolUse":
             return
         # A shell invocation can be the first operation of the approval turn.
@@ -179,11 +167,6 @@ def dispatch(args):
                         break
         if args.if_changed and not changed:
             return {"changed": False}
-        if changed:
-            with transaction(repo) as state:
-                task = state["tasks"].get(chat)
-                if task:
-                    task["opened"] = [state["streams"][chat].get("turn"), revision(task)]
         return dict(changed=changed, checkout=repo.output.name, thread=thread, chat=chat if changed else "")
     from review import run
     with transaction(repo) as state:

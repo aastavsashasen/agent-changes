@@ -23,7 +23,7 @@ $review = (Resolve-Path ./plugins/agent-changes/main.py).Path
 After installation or an update, finish any running tasks and fully quit
 ChatGPT from the Windows notification area, then relaunch it. Closing the
 window can leave the old plugin catalog running. In a local project chat
-choose **New tab → Agent Changes** or ask **Open Agent Changes**. The
+choose **New tab → Agent Changes**. The
 global entry also supports the desktop link
 `codex://plugins/agent-changes@agent-changes-local/app/agent_changes_home`.
 Before tracking a new project, use the same
@@ -47,9 +47,11 @@ per local checkout and branch. Run enable separately for another branch.
 1. In a local project chat choose **New tab → Agent Changes**. The panel
    communicates with the local plugin over standard input and output.
    If the panel is unavailable, ask for a summary or diff in chat.
-   A trusted Stop hook reminds the agent once if it misses the automatic open.
-   For receipt-only projects, add the end-of-response instructions in the
-   [skill](plugins/agent-changes/skills/agent-changes/SKILL.md) to project guidance.
+   Tracking continues silently when agents finish. Leave the panel open
+   while reviewing. It loads changes when opened, when you select a chat
+   in the sidebar (including the current chat), or when you press **Refresh**.
+   Use **Refresh** to see newly added chats. Background edits leave your
+   expanded files, revealed lines and reading position alone.
 2. Select a chat, then a repository if more than one is linked. Choose a file
    in the explorer. Copy a path or a reference to an original or proposed line.
    Select code for a range reference. On supported hosts, **Open file**

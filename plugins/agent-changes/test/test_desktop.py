@@ -11,14 +11,15 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "engine")]
-from changes import Conflict, edits_for, revision, view
+from changes import Conflict, edits_for, view
 from commit_agent import review_patch, packet
-from desktop import stop_request
+from desktop import dispatch
 from panel import Panel, URI, component
 from recovery import recover
 from repository import Repository
+from review import parser
 from server import Workspace
-from tracker import ingest, sync, transaction
+from tracker import ingest, transaction
 
 YES = dict(approve=True, message="Update one line", reason="Isolated")
 BASE = "alpha\none\ntwo\nthree\nbeta\n"
@@ -138,21 +139,17 @@ class Desktop(unittest.TestCase):
         with patch("commit_agent.shutil.which", return_value="codex"), patch("commit_agent.subprocess.run", side_effect=fake):
             self.assertEqual(review_patch("patch bytes", {}), YES)
 
-    def test_automatic_open_and_title(self):
+    def test_stop_tracks_silently_even_with_pending_changes(self):
         with transaction(self.repo) as state:
             task=state["tasks"]["A"]
             task.update(title="Old label", named=True)
-            sync(self.repo, state, None)
-            self.assertEqual(task["title"], "Thread A")
-            event=dict(session_id="A",turn_id="edit")
-            self.assertEqual(stop_request(state,event)["decision"],"block")
-            task["opened"]=["edit",revision(task)]
-            self.assertFalse(stop_request(state,event))
-            event["turn_id"]="follow-up"
-            self.assertTrue(stop_request(state,event))
-            event["stop_hook_active"]=True
-            self.assertFalse(stop_request(state,event))
-            self.assertFalse(stop_request(state,dict(session_id="empty")))
+        for turn in ("edit", "follow-up"):
+            event = dict(hook_event_name="Stop", cwd=str(self.repo.root), session_id="A", turn_id=turn)
+            with patch("desktop.json.load", return_value=event):
+                self.assertEqual(dispatch(parser().parse_args(["hook"])), {})
+        with transaction(self.repo) as state:
+            self.assertEqual(state["tasks"]["A"]["title"], "Thread A")
+            self.assertTrue(view(state["tasks"]["A"]))
 
     def test_recover_link_and_first_commit(self):
         repo = self.create("other")

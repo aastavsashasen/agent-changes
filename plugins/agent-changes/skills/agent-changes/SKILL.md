@@ -7,9 +7,10 @@ Use the current local Git checkout as the working directory. Resolve the bundled
 `../../main.py` relative to this skill directory. Run with `py -B` on Windows
 or `python3 -B` on macOS and Linux.
 
-On every local response in an enabled project run `main.py open --if-changed`
-immediately before finishing, even if the changes are from earlier turns.
-For "open agent changes" or "review this chat", run `main.py open` instead.
+Track edits silently. Never insert Agent Changes into chat automatically or
+interrupt a review after a reply. The user can open **New tab → Agent Changes**,
+select a chat or press **Refresh** to load current changes in the side panel.
+Only if the user explicitly requests a panel launch, run `main.py open`.
 If the result includes a checkout, invoke the open_agent_changes panel tool.
 Pass only the returned `checkout`, `chat` and `thread` fields. The thread
 hosts the panel even when reviewing another chat. Never start a web server
@@ -19,8 +20,8 @@ excerpts inline. Avoid exposing other chats' code in the reply.
 File clicks use the desktop file control only. Never send a message,
 start a model, or open a thread link on behalf of a navigation click.
 
-Only when the user explicitly asks in chat to open native Changes, handle any pending automatic
-panel open. Then call open_in_codex with target type review, the exact
+Only when the user explicitly asks in chat to open native Changes,
+call open_in_codex with target type review, the exact
 Git-relative path and the requested Git view. Omit threadId. Never choose
 a conversation from a review owner or a cached tab. Check the checkout
 before opening. For working changes without an explicit view, use Git

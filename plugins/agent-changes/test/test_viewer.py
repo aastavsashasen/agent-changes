@@ -66,6 +66,25 @@ class Viewer(unittest.TestCase):
         self.assertEqual(next(c for c in marked["chats"] if c["id"] == "A")["scopes"]["reviewed"], [])
         self.assertEqual(self.repo.git("diff","--cached","--name-only"),b"A.py\nlib/extra.py\n")
 
+    def change_other_chat(self):
+        (self.repo.root / "parallel.py").write_bytes(b"updated\n")
+        with transaction(self.repo) as state:
+            ingest(self.repo, state, "11111111-1111-1111-1111-111111111111", "3",
+                   {"parallel.py": edits_for(None, "updated\n")})
+
+    def test_checkpoint_does_not_reload_other_chats(self):
+        w = self.workspace
+        data = w.action({"op": "refresh"})
+        a = next(c for c in data["chats"] if c["id"] == "A")
+        self.change_other_chat()
+        with patch("server.catalog", side_effect=AssertionError("Unexpected reload")):
+            saved = w.action(dict(op="mark", id="A", revision=a["revision"]))
+        def paths(snapshot):
+            b = next(c for c in snapshot["chats"] if c["title"] == "Chat B")
+            return {f["path"] for f in b["scopes"]["base"]}
+        self.assertEqual(paths(saved), {"B.py"})
+        self.assertEqual(paths(w.action({"op": "refresh"})), {"B.py", "parallel.py"})
+
     def test_context_in_changed_files_and_checkpoints(self):
         w = self.workspace
         data = w.action(dict(op="list"))
@@ -145,14 +164,19 @@ class Viewer(unittest.TestCase):
             try:
                 child.stdin.write(json.dumps(component()).encode() + b"\n")
                 child.stdin.flush()
+                changed = False
                 for line in child.stdout:
                     request = json.loads(line)
                     self.assertIn(request["op"], ("list","refresh","prompt","file","context","preview","mark"))
                     self.assertNotIn("thread", request)
+                    if not changed and request["op"] == "context" and request["id"] == "C":
+                        self.change_other_chat()
+                        changed = True
                     result = panel.call("tools/call", dict(name="review_action", arguments=request))
                     child.stdin.write(json.dumps(result).encode() + b"\n")
                     child.stdin.flush()
                 self.assertEqual(child.wait(timeout=10), 0)
+                self.assertTrue(changed)
             finally:
                 if child.poll() is None:
                     child.kill()

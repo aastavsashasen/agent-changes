@@ -12,14 +12,14 @@ function saved(name, val) {
     return localStorage.getItem("agentChanges." + name);
   } catch {return null;}
 }
-let focusId, checkout, peerOrigin;
+let checkout, peerOrigin;
 let canOpenFile=false;
 let panelTarget, enabledProjects;
 const requests = new Map();
 let serial = 0;
 const scopes = ["base","reviewed","last"];
-let active, catalog, scope = "base", busy = false, generation = 0, pending = null;
-let projects = {}, chats = [], project = "", running = false, ready = false;
+let active, scope = "base", busy = false, generation = 0, pending = null;
+let projects = {}, chats = [], project = "", running = false, loading = false;
 const layout = $("mode");
 layout.value = innerWidth < 820 ? "Unified" : "Split";
 
@@ -50,15 +50,11 @@ window.addEventListener("message",e=>{
   const incoming=data?.method==="ui/notifications/tool-input"?data.params?.arguments:
     data?.method==="ui/notifications/tool-result"?data.params?._meta?.focus:null;
   if(data?.jsonrpc==="2.0" && incoming?.checkout){
+    // The host can replay both notifications. Only use them to open a new panel.
+    if(checkout) return;
     panelTarget=incoming;
-    if(enabledProjects && Object.hasOwn(enabledProjects,panelTarget.checkout) && !pending && !running) {
-      checkout=panelTarget.checkout;
-      focusId=panelTarget.chat;
-      $("choose").hidden=true;
-      $("layout").hidden=false;
-      ready=true;
-      refresh("refresh");
-    }
+    if(enabledProjects && Object.hasOwn(enabledProjects,incoming.checkout))
+      openProject(incoming.checkout,incoming.chat);
     return;
   }
   if(data?.jsonrpc!=="2.0" || !waiter || data.method) return;
@@ -376,8 +372,36 @@ for(const node of [$("help"),$("tip")]) {
 }
 $("help").onclick=showHelp;
 $("tip").tabIndex=0;
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closeHelp();});
-document.addEventListener("pointerdown",e=>{if(!e.target.closest(".commitGroup"))closeHelp();});
+
+// Toolbar help is local and independent of the commit prompt.
+let settingTip,settingTimer;
+function hideSettingTip(){
+  clearTimeout(settingTimer);
+  if(settingTip) settingTip.hidden=true;
+  settingTip=null;
+}
+for(const button of $("diffBar").querySelectorAll(".settingHelp")) {
+  const tip=$(button.getAttribute("aria-describedby"));
+  const show=()=>{
+    hideSettingTip();
+    settingTip=tip;
+    tip.hidden=false;
+  };
+  button.onmouseenter=button.onfocus=button.onclick=show;
+  button.onblur=hideSettingTip;
+  button.onmouseleave=tip.onmouseleave=()=>{
+    clearTimeout(settingTimer);
+    settingTimer=setTimeout(hideSettingTip,180);
+  };
+  tip.onmouseenter=()=>clearTimeout(settingTimer);
+}
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape") {closeHelp();hideSettingTip();}
+});
+document.addEventListener("pointerdown",e=>{
+  if(!e.target.closest(".commitGroup")) closeHelp();
+  if(!e.target.closest(".settingHelp, .setting [role=tooltip]")) hideSettingTip();
+});
 async function files() {
   const version = ++generation;
   const box = $("files"), folders=new Map();
@@ -435,19 +459,21 @@ function fallbackSummary(list) {
   });
 }
 function enableButtons() {
-  $("mark").disabled=!active || !scopes.includes(scope) || busy || running;
+  $("refresh").disabled=busy;
+  $("mark").disabled=!active || !!active.committed || !scopes.includes(scope) || busy || running || loading;
   const canCommit=active?.staged && !Object.keys(active.issues).length && scope==="base" && active.scopes.base.length;
-  $("commit").disabled=busy || running || !canCommit;
+  $("commit").disabled=busy || running || loading || !canCommit;
   $("commit").title=canCommit?"Review all files in this chat and repository":"Stage the full chat and resolve issues, then select All chat changes.";
 }
-function render() {
+function render(keepFiles=false) {
   closeHelp();
   $("summary").hidden=!active;
   $("help").disabled=!active;
   const repo=projects[project];
   $("repo").textContent=repo.repo+"  /  "+repo.branch;
   $("name").textContent=active?.title || "No pending reviews";
-  $("state").textContent=active ? (Object.keys(active.issues).length ? "Needs attention" :
+  $("state").textContent=active?.committed ? "Committed · "+active.committed :
+    active ? (Object.keys(active.issues).length ? "Needs attention" :
     active.staged ? "Staged for review" : "In progress")+"  ·  "+active.revision.slice(0,8) : "";
   $("bullets").replaceChildren();
   $("projects").replaceChildren();
@@ -459,12 +485,12 @@ function render() {
     const duplicate=chats.filter(c=>c.title===chat.title).length>1;
     button.append(element("small",(chat.items.some(t=>Object.keys(t.issues).length)?"⚠  ":"")+
       totals(chat.items.flatMap(t=>t.scopes.base))+(duplicate?" · "+chat.id.slice(-6):"")));
-    button.onclick=()=>pick(chat.id);
+    button.onclick=()=>refresh(chat.id);
     $("chats").append(button);
     if(!selected) continue;
     if(chat.items.length>1) for(const t of chat.items) {
       const tab=element("button",projects[t.project].repo+" · "+t.scopes.base.length,t===active?"active":"");
-      tab.onclick=()=>pick(chat.id,t.project);
+      tab.onclick=()=>{if(!busy && !loading) pick(chat.id,t.project);};
       $("projects").append(tab);
     }
     const bullets=active.bullets?.length?active.bullets:fallbackSummary(active.scopes.base);
@@ -476,16 +502,19 @@ function render() {
   $("others").querySelector("summary").textContent="No verified owner · "+unassigned.length;
   $("others").querySelector("div").replaceChildren(...unassigned.map(p=>element("p",p)));
   $("issues").replaceChildren();
+  renderHistory();
+  for (const [path,problem] of Object.entries({...active?.moves,...active?.relocated,...active?.issues}))
+    $("issues").append(element("div",path+" · "+problem));
+  for (const b of $("scopes").children) b.classList.toggle("active",b.dataset.key===scope);
+  enableButtons();
+  if(!keepFiles) files().catch(e=>note(e.message));
+}
+function renderHistory() {
   $("history").replaceChildren(new Option("Review history",""));
   for (const h of (active?.history||[]).slice().reverse())
     $("history").add(new Option(new Date(h.time*1000).toLocaleString()+" · "+h.id.slice(0,8),h.id));
   $("history").value=scopes.includes(scope)?"":scope;
   $("history").disabled=!active?.history.length;
-  for (const [path,problem] of Object.entries({...active?.moves,...active?.relocated,...active?.issues}))
-    $("issues").append(element("div",path+" · "+problem));
-  for (const b of $("scopes").children) b.classList.toggle("active",b.dataset.key===scope);
-  enableButtons();
-  files().catch(e=>note(e.message));
 }
 function indexReviews(next) {
   projects={"":next,...next.projects};
@@ -496,49 +525,65 @@ function indexReviews(next) {
   }
   chats=Array.from(ids.values()).sort((a,b)=>Math.max(...b.items.map(t=>t.updated))-Math.max(...a.items.map(t=>t.updated)));
 }
-let polling=false, refreshId=0;
-async function refresh(op="list") {
-  if(busy || pending || !ready) return;
-  const background=op==="list" && !!catalog;
-  if(background && polling) return;
+// Load a fresh snapshot only on open, sidebar selection or explicit Refresh.
+// A slow response from an earlier click must never undo the latest selection.
+let refreshId=0;
+async function refresh(target=active?.id) {
+  if(busy || pending || !checkout) return;
   const serial=++refreshId;
-  if(background) polling=true;
-  else {busy=true;enableButtons();}
-  const marking=op==="mark"?ref():null;
+  loading=true;
+  enableButtons();
+  $("live").textContent="Loading…";
   try {
-    if(marking) await api(op,marking);
-    const next=await api(op==="list"?"list":"refresh");
-    if(serial!==refreshId || pending || (background && busy)) return;
-    const target=focusId || active?.id;
-    const which=focusId ? "" : project;
-    const changed=JSON.stringify(catalog)!==JSON.stringify(next);
-    catalog=next;
+    const next=await api("refresh");
+    if(serial!==refreshId) return;
+    const previous=active, oldScope=scope;
+    indexReviews(next);
+    const match=chats.find(t=>t.id===target);
+    selectChat(match?.id || chats[0]?.id, target===previous?.id ? project : "");
     $("live").textContent=next.mode+" · "+new Date().toLocaleTimeString();
-    if (changed || op!=="list" || focusId) {
-      indexReviews(next);
-      const match=chats.find(t=>t.id===target);
-      if (!match || focusId) scope="base";
-      selectChat(match?.id || chats[0]?.id,which);
-      focusId=null;
-      if (marking && active?.id===marking.id && project===marking.project) scope="reviewed";
-      if(!scopes.includes(scope) && !active?.history.some(h=>h.id===scope)) scope="base";
-      render();
+    const same=previous && active?.id===previous.id && project===previous.project;
+    if(!same) {
+      $("summary").open=false;
+      $("search").value="";
+      scope="base";
     }
-    if(op==="mark") toast("Checkpoint saved. No commit was made.");
+    if(!scopes.includes(scope) && !active?.history.some(h=>h.id===scope)) scope="base";
+    // Leave expanded gaps and selection intact when only other chats changed.
+    const keepFiles=same && oldScope===scope && !$("context").disabled &&
+      previous.revision===active.revision && previous.updated===active.updated &&
+      JSON.stringify(previous.shared)===JSON.stringify(active.shared) &&
+      JSON.stringify(previous.scopes[scope])===JSON.stringify(active.scopes[scope]) &&
+      Array.from($("files").querySelectorAll("details[open]")).every(e=>loaded.get(e.lastElementChild)?.parts);
+    render(keepFiles);
+    if(!same) window.scrollTo(0,0);
     if($("notice").dataset.error) note("");
     delete $("notice").dataset.error;
   } catch(e) {
     if(serial!==refreshId) return;
     note(e.message);$("notice").dataset.error="true";$("live").textContent="Refresh failed";
   } finally {
-    if(background) polling=false;
-    else busy=false;
-    enableButtons();
+    if(serial===refreshId) {loading=false;enableButtons();}
   }
 }
+$("mark").onclick=async()=>{
+  if(busy || loading || running || pending || !active) return;
+  const request=ref();
+  busy=true;enableButtons();
+  try {
+    const result=await api("mark",request);
+    const marked=result.chats.find(c=>c.id===request.id);
+    if(marked?.revision!==request.revision) throw Error("Refresh to see the latest checkpoint.");
+    active.history=marked.history;
+    active.scopes.reviewed=marked.scopes.reviewed;
+    renderHistory();
+    if(scope==="reviewed") await files();
+    toast("Checkpoint saved. No commit was made.");
+  } catch(e) {note(e.message);}
+  finally {busy=false;enableButtons();}
+};
 $("commit").onclick=async()=>{
-  if(busy || running || pending || !active) return;
-  ++refreshId;
+  if(busy || loading || running || pending || !active) return;
   const request=ref();
   busy=true;enableButtons();
   try {
@@ -571,12 +616,19 @@ $("approve").onclick=async e=>{
       await new Promise(done=>setTimeout(done,1300));
       result=await api("job",{job,project:request.project});
     } while(result.status==="running");
-    note(result.status==="done" ? "Committed "+result.commit.slice(0,10)+" · "+result.message : result.message);
+    if(result.status==="done") {
+      const item=chats.find(c=>c.id===request.id)?.items.find(t=>t.project===request.project && t.revision===request.revision);
+      if(item) {
+        item.committed=result.commit.slice(0,10);
+        item.staged=false;
+        if(active===item) $("state").textContent="Committed · "+item.committed;
+      }
+      note("Committed "+result.commit.slice(0,10)+" · "+result.message+" · Refresh to update the list.");
+    } else note(result.message);
   } catch(e){note("Check Git status before retrying. "+e.message);}
-  finally {running=false;enableButtons();refresh("refresh");}
+  finally {running=false;enableButtons();}
 };
-$("refresh").onclick=()=>refresh("refresh");
-$("mark").onclick=()=>refresh("mark");
+$("refresh").onclick=()=>refresh();
 $("expand").onclick=()=>{
   const open=$("expand").textContent==="Expand all files";
   for (const row of $("files").children) row.open=open;
@@ -620,26 +672,29 @@ $("toggle").onclick=()=>{
 };
 $("theme").value="classic";
 $("theme").onchange=()=>{document.documentElement.dataset.theme=$("theme").value;};
+function openProject(id,chat) {
+  checkout=id;
+  $("choose").hidden=true;
+  $("layout").hidden=false;
+  refresh(chat);
+}
 async function start(){
-  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.8.1"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.8.3"},appCapabilities:{},protocolVersion:"2026-01-26"});
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");
   enabledProjects=config.choices;
-  focusId=panelTarget?.chat || config.focus;
-  checkout=Object.hasOwn(config.choices,panelTarget?.checkout)?panelTarget.checkout:config.default;
-  if(!checkout) {
+  const initial=Object.hasOwn(config.choices,panelTarget?.checkout)?panelTarget.checkout:config.default;
+  if(initial) openProject(initial,panelTarget?.chat || config.focus);
+  else {
     $("choose").hidden=false;
     $("layout").hidden=true;
     for(const [id,name] of Object.entries(config.choices)) {
       const b=element("button",name);
-      b.onclick=()=>{checkout=id;$("choose").hidden=true;$("layout").hidden=false;ready=true;refresh();};
+      b.onclick=()=>openProject(id,config.focus);
       $("choose").append(b);
     }
     if(!Object.keys(config.choices).length) note("Enable a local checkout to start tracking changes.");
   }
-  ready=!!checkout;
-  refresh();
-  setInterval(()=>{if (!document.hidden) refresh();},7000);
 }
 start().catch(e=>note(e.message));

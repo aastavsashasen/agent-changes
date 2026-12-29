@@ -10,27 +10,33 @@ const read = async()=>JSON.parse((await lines.next()).value);
     const html=await read();
     const context=await browser.newContext({viewport:{width:1280,height:820},offline:true,colorScheme:"light"});
     const host=await context.newPage();
+    await host.clock.install();
     host.setDefaultTimeout(8000);
     const errors=[];
     host.on("pageerror",err=>errors.push(err.message));
     host.on("request",r=>errors.push("Unexpected network request "+r.url()));
-    let hold=null,legacy=false;
+    let legacy=false,delayNextLoad;
+    const loads=[];
     await host.exposeFunction("action", async args=>{
       if(args.op==="projects") return {_meta:{review:{
         default:"test",choices:{test:"project"},focus:"11111111-1111-1111-1111-111111111111"
       }}};
-      if(args.op==="list" && hold) await hold();
+      if(args.op==="list" || args.op==="refresh") loads.push(args.op);
+      // Exercise completion without a model call or a Git write.
+      if(args.op==="confirm") return {_meta:{review:{job:"simulation"}}};
+      if(args.op==="job") return {_meta:{review:{status:"done",commit:"abcd1234567",message:"Saved"}}};
       if(legacy && args.op==="file") delete args.context;
       if(legacy) assert.notEqual(args.op,"context");
       process.stdout.write(JSON.stringify(args)+"\n");
-      return read();
+      const result=await read();
+      if(args.op==="refresh" && delayNextLoad) {
+        const delay=delayNextLoad;
+        delayNextLoad=null;
+        await delay();
+      }
+      return result;
     });
     await host.addInitScript(()=>{
-      const every=window.setInterval;
-      window.setInterval=(fn,ms,...args)=>{
-        if(ms===7000) window.testPoll=fn;
-        return every(fn,ms,...args);
-      };
       let copied="";
       Object.defineProperty(navigator,"clipboard",{value:{
         writeText:async text=>{copied=text;},readText:async()=>copied
@@ -70,11 +76,48 @@ const read = async()=>JSON.parse((await lines.next()).value);
     };
     const page=await openPanel("22222222-2222-2222-2222-222222222222");
     await page.waitForSelector(".cell");
+    assert.deepEqual(loads,["refresh"]);
     const original=async panel=>{
       assert.equal(await panel.locator("#theme").inputValue(),"classic");
       assert.equal(await panel.evaluate(()=>getComputedStyle(document.body).backgroundColor),"rgb(18, 26, 32)");
     };
     await original(page);
+    const settingTips=async panel=>{
+      // Keyboard events belong to the panel only after focus enters the iframe.
+      await panel.focus("#mode");
+      const settings=[
+        ["View","viewTip",/side by side.*one column/],
+        ["Context","contextTip",/unchanged lines.*before and after/],
+        ["Expand by","stepTip",/hidden lines.*↑ or ↓/]
+      ];
+      for(const [label,id,description] of settings){
+        const button=panel.getByRole("button",{name:"About "+label,exact:true});
+        assert.equal(await button.getAttribute("aria-describedby"),id);
+        await button.hover();
+        const tip=panel.locator("#"+id);
+        await tip.waitFor();
+        assert.match(await tip.innerText(),description);
+        assert.equal(await panel.locator('#diffBar [role=tooltip]:visible').count(),1);
+        assert.ok(await tip.evaluate(e=>{
+          const box=e.getBoundingClientRect();
+          return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight;
+        }));
+      }
+      await host.keyboard.press("Escape");
+      assert.equal(await panel.locator('#diffBar [role=tooltip]:visible').count(),0,"Escape closes the setting tip");
+    };
+    await settingTips(page);
+    await page.focus('[aria-label="About Context"]');
+    await page.locator("#contextTip").waitFor();
+    await host.keyboard.press("Tab");
+    assert.ok(!await page.locator("#contextTip").isVisible());
+    await page.click('[aria-label="About View"]');
+    await page.locator("#viewTip").waitFor();
+    await page.hover("#viewTip");
+    await page.hover("#name");
+    await page.locator("#viewTip").waitFor({state:"hidden"});
+    assert.deepEqual(await host.evaluate(()=>window.sent),[]);
+    assert.ok(!await page.locator("#tip").isVisible());
     assert.equal(await page.locator("#chats button").count(),3);
     assert.equal(await page.locator("#name").innerText(),"Chat A");
     assert.equal(await page.locator("#bullets li").count(),1);
@@ -119,17 +162,8 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await page.waitForFunction(async()=> (await navigator.clipboard.readText()).endsWith("extra.py:1-2"));
     assert.equal(await clipboard(),path+":1-2");
     await page.evaluate(()=>window.getSelection().removeAllRanges());
-    // Hold the periodic refresh open. Preview clicks must still work.
-    let release,signal;
-    const held=new Promise(done=>release=done);
-    const started=new Promise(done=>signal=done);
-    hold=async()=>{signal();await held;};
-    await page.evaluate(()=>window.testPoll());
-    await started;
     await page.click("#commit");
     await page.waitForSelector("dialog[open]");
-    hold=null;
-    release();
     assert.equal(await page.locator("#paths li").count(),2);
     await page.click("#cancel");
     await page.click('[data-key="last"]');
@@ -142,6 +176,10 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await page.click("#expand");
     assert.equal(await page.locator("#files details[open]").count(),2);
     await page.click("#mark");
+    await page.waitForFunction(()=>document.getElementById("history").options.length===2);
+    assert.equal(await page.locator("#files details[open]").count(),2);
+    assert.deepEqual(loads,["refresh"]);
+    await page.click('[data-key="reviewed"]');
     await page.waitForSelector("#files .empty");
     await page.selectOption("#history",{index:1});
     await page.waitForSelector(".cell");
@@ -155,6 +193,8 @@ const read = async()=>JSON.parse((await lines.next()).value);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     }
     await page.locator("#chats button").filter({hasText:"Chat C"}).click();
+    await page.getByRole("heading",{name:"Chat C",exact:true}).waitFor();
+    assert.deepEqual(loads,["refresh","refresh"]);
     await page.click('[data-key="last"]');
     const gap=n=>page.locator(".gap").filter({hasText:n+" hidden lines"});
     const line=(n,side="new")=>page.locator('.cell[data-side="'+side+'"][data-line="'+n+'"]');
@@ -197,7 +237,36 @@ const read = async()=>JSON.parse((await lines.next()).value);
       await page.waitForFunction(()=>scrollY>100 && document.getElementById("diffBar").getBoundingClientRect().top===0);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       for(const id of ["mode","context","step"]) assert.ok(await page.locator("#diffBar #"+id).isVisible());
+      await settingTips(page);
     }
+    // B gained a file while C's diff was being expanded. Replayed launch
+    // messages, elapsed time and visibility changes must leave C untouched.
+    const peer=page.locator("#chats button").filter({hasText:"Chat B"});
+    assert.match(await peer.innerText(),/1 file/);
+    const y=await page.evaluate(()=>window.scrollY);
+    assert.ok(y>100);
+    const tail=await line(631).elementHandle();
+    await host.evaluate(()=>{
+      const target=document.querySelector("iframe").contentWindow;
+      const focus={checkout:"test",chat:"A"};
+      target.postMessage({jsonrpc:"2.0",method:"ui/notifications/tool-input",params:{arguments:focus}},"*");
+      target.postMessage({jsonrpc:"2.0",method:"ui/notifications/tool-result",params:{_meta:{focus}}},"*");
+    });
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await host.clock.fastForward(21000);
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>done())));
+    assert.equal(loads.length,2);
+    assert.equal(await page.locator("#name").innerText(),"Chat C");
+    assert.equal(await page.evaluate(()=>window.scrollY),y);
+    assert.ok(await tail.evaluate(e=>e.isConnected && e.closest("details").open));
+    assert.deepEqual(await numbers(),complete);
+    // Clicking the current chat should still pick up peer edits, while
+    // keeping the unchanged review's expanded lines.
+    await page.locator("#chats button.active").click();
+    await peer.getByText(/2 files/).waitFor();
+    assert.equal(loads.length,3);
+    assert.ok(await tail.evaluate(e=>e.isConnected && e.closest("details").open));
+    assert.deepEqual(await numbers(),complete);
     await page.selectOption("#context","10");
     await gap(49).waitFor();
     assert.equal(await line(38).count(),1);
@@ -225,8 +294,26 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await original(frame);
     await frame.locator(".cell").first().waitFor({timeout:9000});
     assert.equal(await frame.locator("#name").innerText(),"Chat B");
+    await frame.locator('#tree button[title="parallel.py"]').waitFor();
     await frame.locator("#chats button").filter({hasText:"Chat A"}).click();
-    await frame.locator("#tree .leaf").nth(1).waitFor({timeout:9000});
+    await frame.locator('#tree button[title="lib/extra.py"]').waitFor({timeout:9000});
+    assert.equal(await frame.locator("#name").innerText(),"Chat A");
+    // A late load from the first click must not take over a different chat.
+    let early,release;
+    const waiting=new Promise(done=>early=done);
+    const held=new Promise(done=>release=done);
+    delayNextLoad=()=>{early();return held;};
+    await frame.locator("#chats button").filter({hasText:"Chat B"}).click();
+    await waiting;
+    await frame.locator("#chats button").filter({hasText:"Chat A"}).click();
+    await frame.waitForFunction(()=>document.getElementById("live").innerText.includes("Hooks"));
+    release();
+    await frame.click("#commit");
+    await frame.click("#approve");
+    const beforeCommit=loads.length;
+    await frame.getByText("Committed · abcd123456",{exact:true}).waitFor();
+    assert.ok(await frame.locator("#commit").isDisabled());
+    assert.equal(loads.length,beforeCommit);
     assert.equal(await frame.locator("#name").innerText(),"Chat A");
     await host.evaluate(()=>{window.decline=true;});
     await frame.locator("#files .native").nth(1).click();
@@ -244,7 +331,9 @@ const read = async()=>JSON.parse((await lines.next()).value);
     assert.ok(await mixed.locator("#context").isDisabled());
     assert.equal(await mixed.locator("#context").inputValue(),"4");
     assert.ok(await mixed.locator("#step").isDisabled());
+    await settingTips(mixed);
     await mixed.locator("#chats button").filter({hasText:"Chat C"}).click();
+    await mixed.getByRole("heading",{name:"Chat C",exact:true}).waitFor();
     await mixed.click('[data-key="last"]');
     await mixed.getByText("22 hidden lines above").waitFor();
     const missing=mixed.locator(".gap").filter({hasText:"61 hidden lines"});
@@ -253,8 +342,11 @@ const read = async()=>JSON.parse((await lines.next()).value);
     assert.equal(await mixed.locator(".gap button").count(),2);
     assert.deepEqual(await host.evaluate(()=>window.sent),[]);
     legacy=false;
+    const beforeRefresh=loads.length;
     await mixed.click("#refresh");
     await mixed.locator("#compat").waitFor({state:"hidden"});
+    assert.equal(loads.length,beforeRefresh+1);
+    assert.ok(loads.every(op=>op==="refresh"));
     assert.ok(await mixed.locator("#context").isEnabled());
     assert.ok(await mixed.locator("#step").isEnabled());
     assert.deepEqual(errors,[]);
