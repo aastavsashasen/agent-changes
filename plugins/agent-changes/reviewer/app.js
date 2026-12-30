@@ -27,6 +27,17 @@ function note(text) {
   $("notice").hidden = !text;
   $("notice").textContent = text;
 }
+// Navigation can replace every item while a commit review is running.
+// Attach its progress and result only to the exact revision submitted.
+function matchingItem(chat, request) {
+  return chat?.items.find(t=>t.project===request.project && t.revision===request.revision);
+}
+function commitNote(request, text) {
+  const item=matchingItem(chats.find(c=>c.id===request.id),request);
+  if(!item) return;
+  item.commitNotice=text;
+  if(item===active) note(text);
+}
 let toastTimer;
 function toast(message) {
   $("toast").textContent = message;
@@ -704,6 +715,7 @@ function selectChat(id, which) {
   const choices=chats.find(c=>c.id===id)?.items || [];
   active=choices.find(t=>t.project===which) || choices[0];
   project=active?.project || "";
+  note(active?.commitNotice || "");
 }
 function pick(id,which) {
   rememberPosition();
@@ -794,11 +806,14 @@ function renderHistory() {
   $("history").disabled=!active?.history.length;
 }
 function indexReviews(next) {
+  const previous=new Map(chats.map(c=>[c.id,c]));
   projects={"":next,...next.projects};
   const ids=new Map();
   for(const [key,p] of Object.entries(projects)) for (const t of p.chats || []) {
     if(!ids.has(t.id)) ids.set(t.id,{id:t.id,title:t.title,items:[]});
-    ids.get(t.id).items.push({...t,project:key});
+    const item={...t,project:key};
+    item.commitNotice=matchingItem(previous.get(t.id),item)?.commitNotice;
+    ids.get(t.id).items.push(item);
   }
   chats=Array.from(ids.values()).sort((a,b)=>Math.max(...b.items.map(t=>t.updated))-Math.max(...a.items.map(t=>t.updated)));
 }
@@ -833,11 +848,9 @@ async function refresh(target=active?.id) {
       Array.from($("files").querySelectorAll("details[open]")).every(e=>loaded.get(e.lastElementChild)?.parts);
     if(keepFiles) render(true);
     else resumeReview();
-    if($("notice").dataset.error) note("");
-    delete $("notice").dataset.error;
   } catch(e) {
     if(serial!==refreshId) return;
-    note(e.message);$("notice").dataset.error="true";$("live").textContent="Refresh failed";
+    note(e.message);$("live").textContent="Refresh failed";
   } finally {
     if(serial===refreshId) {loading=false;enableButtons();}
   }
@@ -873,7 +886,7 @@ $("commit").onclick=async()=>{
       "The agent receives only excerpts for these large changes. Review their full contents before approval. "+preview.excerpts.join(", "):
       "The agent receives this exact patch and checks for conflicts.";
     $("confirm").showModal();
-  } catch(e){pending=null;note(e.message);}
+  } catch(e){pending=null;commitNote(request,e.message);}
   finally {busy=false;enableButtons();}
 };
 $("cancel").onclick=()=>$("confirm").close();
@@ -884,7 +897,7 @@ $("approve").onclick=async e=>{
   pending=null;
   running=true;
   $("confirm").close();enableButtons();
-  note("GPT-6.2 Sol is checking the approved revision "+request.revision.slice(0,8)+"…");
+  commitNote(request,"GPT-6.2 Sol is checking the approved revision "+request.revision.slice(0,8)+"…");
   try {
     const {job}=await api("confirm",request);
     let result;
@@ -894,10 +907,11 @@ $("approve").onclick=async e=>{
     } while(result.status==="running");
     if(result.status==="done") {
       const chat=chats.find(c=>c.id===request.id);
-      const item=chat?.items.find(t=>t.project===request.project && t.revision===request.revision);
+      const item=matchingItem(chat,request);
       if(item) {
         item.committed=result.commit.slice(0,10);
         item.staged=false;
+        commitNote(request,"Committed "+item.committed+" · "+result.message);
         // Remove just the confirmed repository from navigation, without
         // polling or switching away from the code the user is reading.
         chat.items=chat.items.filter(t=>t!==item);
@@ -905,9 +919,8 @@ $("approve").onclick=async e=>{
         positions.get(request.id)?.repos.delete(request.project);
         render(true);
       }
-      note("Committed "+result.commit.slice(0,10)+" · "+result.message);
-    } else note(result.message);
-  } catch(e){note("Check Git status before retrying. "+e.message);}
+    } else commitNote(request,result.message);
+  } catch(e){commitNote(request,"Check Git status before retrying. "+e.message);}
   finally {running=false;enableButtons();}
 };
 $("refresh").onclick=()=>refresh();
@@ -971,7 +984,7 @@ function openProject(id,chat) {
   refresh(chat);
 }
 async function start(){
-  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.9.0"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.9.1"},appCapabilities:{},protocolVersion:"2026-01-26"});
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");

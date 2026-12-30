@@ -15,7 +15,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
     const errors=[];
     host.on("pageerror",err=>errors.push(err.message));
     host.on("request",r=>errors.push("Unexpected network request "+r.url()));
-    let legacy=false,delayNextLoad,controls=false;
+    let legacy=false,delayNextLoad,controls=false,jobResult;
     const loads=[];
     await host.exposeFunction("action", async args=>{
       if(controls && args.op==="projects") return {_meta:{review:{default:"controls",choices:{controls:"project"},focus:"owner"}}};
@@ -25,7 +25,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
       if(args.op==="list" || args.op==="refresh") loads.push(args.op);
       // Exercise completion without a model call or a Git write.
       if(args.op==="confirm") return {_meta:{review:{job:"simulation"}}};
-      if(args.op==="job") return {_meta:{review:{status:"done",commit:"abcd1234567",message:"Saved"}}};
+      if(args.op==="job") return {_meta:{review:await jobResult}};
       if(legacy && args.op==="file") delete args.context;
       if(legacy) assert.notEqual(args.op,"context");
       process.stdout.write(JSON.stringify(args)+"\n");
@@ -33,7 +33,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
       if(args.op==="refresh" && delayNextLoad) {
         const delay=delayNextLoad;
         delayNextLoad=null;
-        await delay();
+        await delay(result._meta.review);
       }
       return result;
     });
@@ -396,10 +396,51 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await frame.locator("#chats button").filter({hasText:"Chat A"}).click();
     await frame.waitForFunction(()=>document.getElementById("live").innerText.includes("Hooks"));
     release();
-    await frame.click("#commit");
-    await frame.click("#approve");
+    const switchTo=async title=>{
+      await frame.locator("#chats button").filter({hasText:title}).click();
+      await frame.getByRole("heading",{name:title,exact:true}).waitFor();
+    };
+    const notice=frame.locator("#notice");
+    const approve=async()=>{
+      await frame.click("#commit");
+      await frame.click("#approve");
+    };
+    jobResult={status:"failed",message:"Review declined. Incomplete history."};
+    await approve();
+    await frame.getByText(jobResult.message,{exact:true}).waitFor();
+    await switchTo("Chat B");
+    assert.ok(await notice.isHidden(),"the decline belongs only to Chat A");
+    await switchTo("Chat A");
+    assert.equal(await notice.innerText(),jobResult.message);
+    await frame.locator("#projects button").filter({hasText:"linked"}).click();
+    assert.ok(await notice.isHidden(),"the linked repository has its own review");
+    await frame.locator("#projects button").filter({hasText:"project"}).click();
+    assert.equal(await notice.innerText(),jobResult.message);
+
+    // A new review can finish while the reader is looking at another chat.
+    let finishJob;
+    jobResult=new Promise(done=>finishJob=done);
+    await approve();
+    await frame.getByText(/is checking the approved revision/).waitFor();
+    await switchTo("Chat B");
+    assert.ok(await notice.isHidden(),"progress stays in the originating chat");
+    finishJob({status:"failed",message:"Review declined. Retry later."});
+    await frame.waitForSelector("#mark:enabled");
+    assert.ok(await notice.isHidden(),"a late result must not appear in Chat B");
+    await switchTo("Chat A");
+    assert.equal(await notice.innerText(),"Review declined. Retry later.");
+
+    // Even if the original patch returns later, a newer revision retires its result.
+    delayNextLoad=snapshot=>{snapshot.chats.find(t=>t.id==="A").revision="replacement";};
+    await switchTo("Chat B");
+    await switchTo("Chat A");
+    assert.ok(await notice.isHidden(),"a superseded revision loses its notice");
+
+    jobResult={status:"done",commit:"abcd1234567",message:"Saved"};
+    await approve();
     const beforeCommit=loads.length;
     await frame.getByText("Committed · abcd123456",{exact:true}).waitFor();
+    assert.equal(await notice.innerText(),"Committed abcd123456 · Saved");
     assert.ok(await frame.locator("#commit").isDisabled());
     assert.match(await frame.locator("#chats button").filter({hasText:"Chat A"}).innerText(),/1 file/);
     assert.equal(loads.length,beforeCommit);
@@ -409,6 +450,8 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await frame.getByText(/Open file failed/).waitFor();
     await assertRequest(frame);
     assert.equal(await frame.locator("#name").innerText(),"Chat A");
+    await switchTo("Chat B");
+    assert.ok(await notice.isHidden());
     const noFiles=await openPanel(null,false);
     await noFiles.locator("#files summary").first().waitFor();
     assert.equal(await noFiles.locator("#files .native").count(),0);
