@@ -246,7 +246,8 @@ function paint(body,model,visibleRows=0) {
   // Once the whole file is visible, switching layouts must keep its tail.
   const initialRows=model.complete ? Infinity : Math.max(450,body.childElementCount,visibleRows);
   body.replaceChildren();
-  if(!model.parts.length) body.append(element("p","Empty file or metadata change","hunk"));
+  if(!model.parts.length) body.append(element("p",body.parentElement.dataset.pure ?
+    "Moved without content changes." : "Empty file or metadata change","hunk"));
   const lines=stream();
   function batch(limit=450) {
     const fragment=document.createDocumentFragment();
@@ -452,7 +453,7 @@ for(const event of ["wheel","pointerdown","touchstart","keydown"]) {
   window.addEventListener(event,()=>{restoring=0;},{capture:true,passive:true});
 }
 function rememberPosition() {
-  if(!active || restoring) return;
+  if(!active || active.committed || restoring) return;
   const chat=positions.get(active.id) || {repos:new Map()};
   chat.project=project;
   positions.set(active.id,chat);
@@ -468,7 +469,8 @@ function rememberPosition() {
     });
   }
   const place={
-    scope,open,y:scrollY,filter:$("search").value,summary:$("summary").open,
+    scope,open,y:scrollY,filter:$("search").value,summary:$("summary").open,hide:$("hideReviewed").checked,
+    hideSpace:$("hideSpace").checked,
     current:$("tree").querySelector(".current")?.title,
     folded:new Set(Array.from($("tree").querySelectorAll("details:not([open])"),d=>d.dataset.folder)),
     tree:$("tree").scrollTop,sidebar:$("sidebar").scrollTop
@@ -508,6 +510,122 @@ function restorePosition(place) {
   }
   window.scrollTo(0,y);
 }
+function reviewable() {
+  return active && !active.committed && projects[project].fileReviews && scopes.includes(scope);
+}
+function remaining() {
+  return new Set(active.scopes.reviewed.map(f=>f.path));
+}
+function showProgress() {
+  $("hideLabel").hidden=!reviewable() || scope==="reviewed";
+  $("progress").hidden=!reviewable();
+  if(!reviewable()) return;
+  const total=active.scopes.base.length;
+  $("progress").textContent=(total-remaining().size)+" / "+total+" reviewed";
+}
+function updateReviews() {
+  showProgress();
+  if(scope==="reviewed" || $("hideReviewed").checked) {
+    rememberPosition();
+    return files(positions.get(active.id)?.repos.get(project)).catch(e=>note(e.message));
+  }
+  const todo=remaining();
+  for(const b of $("files").querySelectorAll(".fileReview"))
+    reviewLabel(b,!todo.has(b.dataset.path));
+  for(const link of $("tree").querySelectorAll(".leaf button[title]:not(.copy)"))
+    link.parentElement.classList.toggle("done",!todo.has(link.title));
+}
+function reviewLabel(button,done) {
+  button.setAttribute("aria-pressed",String(done));
+  button.textContent=done?"✓ Reviewed":"Mark reviewed";
+  button.title=(done?"Reopen review for ":"Mark file reviewed: ")+button.dataset.path;
+}
+function reviewButton(path,done) {
+  const b=element("button","","fileReview");
+  b.dataset.path=path;
+  b.disabled=$("mark").disabled;
+  reviewLabel(b,done);
+  b.onclick=async e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    if(busy || running || loading || pending || !reviewable()) return;
+    const request={...ref(),path};
+    busy=true;enableButtons();
+    try {
+      const op=b.getAttribute("aria-pressed")==="true"?"unmark-file":"mark-file";
+      const result=await api(op,request);
+      active.scopes.reviewed=result.reviewed;
+      await updateReviews();
+    } catch(error) {note(error.message);}
+    finally {busy=false;enableButtons();}
+  };
+  return b;
+}
+$("hideReviewed").onchange=$("hideSpace").onchange=()=> {
+  rememberPosition();
+  files(positions.get(active.id)?.repos.get(project)).catch(e=>note(e.message));
+};
+
+function editColumn(name,edits) {
+  const col=element("div","","edits");
+  col.append(element("b",name));
+  for(const edit of edits) {
+    const block=element("div","",edit.overlap?"overlap":"");
+    const where=edit.start>edit.end ? "Insert before line "+edit.start :
+      edit.start===edit.end ? "Line "+edit.start : "Lines "+edit.start+"–"+edit.end;
+    block.append(element("small",where+(edit.overlap?" · Overlap":"")));
+    for(const [prefix,lines,css] of [["− ",edit.before,"removed"],["+ ",edit.after,"added"]]) {
+      if(lines.length) block.append(element("pre",lines.map(line=>prefix+line).join(""),css));
+    }
+    col.append(block);
+  }
+  if(!edits.length) col.append(element("small","No text changes"));
+  return col;
+}
+function sharedChanges(path,peers,problem) {
+  const box=element("section","","sharedBlock");
+  const compare=element("button",(problem?"⚠ Check overlap":"Compare edits")+" · "+peers.join(", "),"compare");
+  compare.setAttribute("aria-expanded","false");
+  if(problem) compare.classList.add("risk");
+  const grid=element("div","","comparison");
+  grid.hidden=true;
+  compare.onclick=async()=>{
+    grid.hidden=!grid.hidden;
+    compare.setAttribute("aria-expanded",String(!grid.hidden));
+    if(grid.hidden || grid.childElementCount) return;
+    compare.disabled=true;
+    try {
+      const results=await api("compare",{...ref(),path});
+      if(!grid.isConnected) return;
+      grid.append(element("small","All chat changes for this file · Line numbers refer to the original version."));
+      for(const peer of results) {
+        const result=element("div","","peerDiff");
+        const label=peer.title+" · "+peer.id.slice(-6);
+        result.append(element("strong",peer.problem || "Separate edits · can combine",peer.problem?"risk":"ok"));
+        if(peer.mine) {
+          const cols=element("div","","editPair");
+          cols.append(editColumn(active.title,peer.mine),editColumn(label,peer.theirs));
+          result.append(cols);
+        } else result.append(element("b",label));
+        if(peer.combined) {
+          const combined=element("button","Combined preview","combined");
+          const preview=editColumn("These two chats only",peer.combined);
+          preview.hidden=true;
+          combined.setAttribute("aria-expanded","false");
+          combined.onclick=()=>{
+            preview.hidden=!preview.hidden;
+            combined.setAttribute("aria-expanded",String(!preview.hidden));
+          };
+          result.append(combined,preview);
+        }
+        grid.append(result);
+      }
+    } catch(error) {grid.textContent=error.message;}
+    finally {compare.disabled=false;}
+  };
+  box.append(compare,grid);
+  return box;
+}
 async function files(place) {
   const version = ++generation;
   restoring=place ? version : 0;
@@ -516,34 +634,53 @@ async function files(place) {
   $("tree").replaceChildren();
   $("fileCount").textContent="0";
   $("range").hidden=true;
+  $("spaceLabel").hidden=true;
   if (!active) { $("total").textContent=""; return; }
   const list = active.scopes[scope] ?? (await api("file",ref())).map(path=>({path}));
   if (version !== generation) return;
   const search = $("search").value.toLowerCase();
-  const filtered = list.filter(f=>f.path.toLowerCase().includes(search)).sort((a,b)=>a.path.localeCompare(b.path));
+  const todo=remaining();
+  const hide=reviewable() && $("hideReviewed").checked;
+  $("spaceLabel").hidden=!list.some(f=>f.whitespace && !f.source);
+  const hideSpace=!$("spaceLabel").hidden && $("hideSpace").checked;
+  const filtered = list.filter(f=>(!hide || todo.has(f.path)) &&
+    (!hideSpace || !f.whitespace || f.source) &&
+    (f.path.toLowerCase().includes(search) || f.source?.toLowerCase().includes(search)))
+    .sort((a,b)=>a.path.localeCompare(b.path));
   $("total").textContent = scopes.includes(scope) ? totals(filtered) : filtered.length + " files";
   $("fileCount").textContent=filtered.length;
   $("expand").textContent = "Expand all files";
-  if (!filtered.length) box.append(element("p",search ? "No matching files" :
-    scope==="reviewed" ? "All caught up. No new changes since your checkpoint." : "No changes in this view.","empty"));
+  if (!filtered.length) box.append(element("p",search || hideSpace ? "No files match the current filters." :
+    scope==="reviewed" || hide ? "All caught up. No files awaiting review." : "No changes in this view.","empty"));
   const loads=[];
   for (const f of filtered) {
     const entry=element("details"), label=element("summary"), body=element("div");
     entry.dataset.path=f.path;
     entry.dataset.file=absolute(f.path);
-    label.append(element("small",f.status || "",f.status || ""),element("b",f.path),
+    if(f.pure) entry.dataset.pure="true";
+    const move=f.inferred?"Likely move":f.pure?"Moved":"Moved + edited";
+    label.append(element("small",f.source?move:f.status || "",f.status || ""),
+      element("b",f.source?f.source+" → "+f.path:f.path),
       copyButton(entry.dataset.file,"Copy path"));
+    if(f.whitespace) label.append(element("small","Whitespace only"));
     const stats = element("span");
     if (f.status) stats.append(element("em","+"+f.added), "  ", element("strong","−"+f.removed));
     label.append(stats);
     if (canOpenFile && f.status!=="D" && scopes.includes(scope))
       label.append(openFileButton(entry.dataset.file));
+    if(reviewable()) label.append(reviewButton(f.path,!todo.has(f.path)));
     entry.append(label);
-    if (active.shared[f.path]) entry.append(element("div","Shared with "+active.shared[f.path].join(", "),"hunk"));
+    if(scopes.includes(scope)) for(const path of [f.source,f.path].filter(Boolean)) {
+      const peers=active.shared[path];
+      if(peers?.length) entry.append(reviewable() ? sharedChanges(path,peers,active.issues[path]) :
+        element("div","Shared with "+peers.join(", "),"hunk"));
+    }
     entry.append(body);
     entry.ontoggle=()=>{if (entry.open && entry.isConnected) renderFile(body,f.path);};
     box.append(entry);
     const link=treeRow(f,entry,folders);
+    if(reviewable() && !todo.has(f.path)) link.parentElement.classList.add("done");
+    if(f.source) link.setAttribute("aria-label","Moved from "+f.source+" to "+f.path);
     if(place?.current===f.path) link.classList.add("current");
     if(place ? place.open.has(f.path) : box.children.length===1) {
       entry.open=true;
@@ -579,11 +716,13 @@ function resumeReview() {
   scope=place?.scope || "base";
   $("summary").open=!!place?.summary;
   $("search").value=place?.filter || "";
+  $("hideReviewed").checked=!!place?.hide;
+  $("hideSpace").checked=!!place?.hideSpace;
   if(!place) window.scrollTo(0,0);
   render(false,place);
 }
 function fallbackSummary(list) {
-  return [["A","Added"],["M","Updated"],["D","Removed"]].flatMap(([flag,verb])=>{
+  return [["A","Added"],["M","Updated"],["D","Removed"],["R","Moved"]].flatMap(([flag,verb])=>{
     const files=list.filter(f=>f.status===flag).map(f=>f.path.split("/").pop());
     return files.length ? [verb+" "+files.slice(0,3).join(", ")+(files.length>3?" and "+(files.length-3)+" more":"")] : [];
   });
@@ -593,6 +732,7 @@ function enableButtons() {
   $("mark").disabled=!active || !!active.committed || !scopes.includes(scope) || busy || running || loading;
   const canCommit=active?.staged && !Object.keys(active.issues).length && scope==="base" && active.scopes.base.length;
   $("commit").disabled=busy || running || loading || !canCommit;
+  for(const b of $("files").querySelectorAll(".fileReview")) b.disabled=$("mark").disabled;
   $("commit").title=canCommit?"Review all files in this chat and repository":"Stage the full chat and resolve issues, then select All chat changes.";
 }
 function render(keepFiles=false,place) {
@@ -612,7 +752,7 @@ function render(keepFiles=false,place) {
   $("jumpChat").replaceChildren(new Option("Chats",""));
   $("jumpChat").options[0].disabled=true;
   for (const chat of chats) {
-    const selected=active?.id===chat.id;
+    const selected=active?.id===chat.id && !active.committed;
     const button=element("button",chat.title,selected?"active":"");
     button.title=chat.id;
     const duplicate=chats.filter(c=>c.title===chat.title).length>1;
@@ -638,10 +778,12 @@ function render(keepFiles=false,place) {
   $("others").querySelector("div").replaceChildren(...unassigned.map(p=>element("p",p)));
   $("issues").replaceChildren();
   renderHistory();
-  for (const [path,problem] of Object.entries({...active?.moves,...active?.relocated,...active?.issues}))
+  for (const [path,problem] of Object.entries({...active?.relocated,...active?.issues}))
     $("issues").append(element("div",path+" · "+problem));
   for (const b of $("scopes").children) b.classList.toggle("active",b.dataset.key===scope);
+  $("older").hidden=!!projects[""].fileReviews;
   enableButtons();
+  showProgress();
   if(!keepFiles) files(place).catch(e=>note(e.message));
 }
 function renderHistory() {
@@ -685,6 +827,8 @@ async function refresh(target=active?.id) {
     const keepFiles=same && oldScope===scope && !$("context").disabled &&
       previous.revision===active.revision && previous.updated===active.updated &&
       JSON.stringify(previous.shared)===JSON.stringify(active.shared) &&
+      JSON.stringify(previous.issues)===JSON.stringify(active.issues) &&
+      JSON.stringify(previous.scopes.reviewed)===JSON.stringify(active.scopes.reviewed) &&
       JSON.stringify(previous.scopes[scope])===JSON.stringify(active.scopes[scope]) &&
       Array.from($("files").querySelectorAll("details[open]")).every(e=>loaded.get(e.lastElementChild)?.parts);
     if(keepFiles) render(true);
@@ -709,7 +853,7 @@ $("mark").onclick=async()=>{
     active.history=marked.history;
     active.scopes.reviewed=marked.scopes.reviewed;
     renderHistory();
-    if(scope==="reviewed") await files();
+    await updateReviews();
     toast("Checkpoint saved. No commit was made.");
   } catch(e) {note(e.message);}
   finally {busy=false;enableButtons();}
@@ -749,13 +893,19 @@ $("approve").onclick=async e=>{
       result=await api("job",{job,project:request.project});
     } while(result.status==="running");
     if(result.status==="done") {
-      const item=chats.find(c=>c.id===request.id)?.items.find(t=>t.project===request.project && t.revision===request.revision);
+      const chat=chats.find(c=>c.id===request.id);
+      const item=chat?.items.find(t=>t.project===request.project && t.revision===request.revision);
       if(item) {
         item.committed=result.commit.slice(0,10);
         item.staged=false;
-        if(active===item) $("state").textContent="Committed · "+item.committed;
+        // Remove just the confirmed repository from navigation, without
+        // polling or switching away from the code the user is reading.
+        chat.items=chat.items.filter(t=>t!==item);
+        if(!chat.items.length) chats=chats.filter(c=>c!==chat);
+        positions.get(request.id)?.repos.delete(request.project);
+        render(true);
       }
-      note("Committed "+result.commit.slice(0,10)+" · "+result.message+" · Refresh to update the list.");
+      note("Committed "+result.commit.slice(0,10)+" · "+result.message);
     } else note(result.message);
   } catch(e){note("Check Git status before retrying. "+e.message);}
   finally {running=false;enableButtons();}
@@ -807,8 +957,13 @@ $("toggle").onclick=()=>{
   sidebar(visible);
   saved("sidebar",visible?"visible":"hidden");
 };
-$("theme").value="classic";
-$("theme").onchange=()=>{document.documentElement.dataset.theme=$("theme").value;};
+// ChatGPT owns the outer document theme and may set it after initialization.
+function applyTheme(value) {
+  $("theme").value=value;
+  document.body.dataset.acTheme=value;
+}
+applyTheme("classic");
+$("theme").onchange=()=>applyTheme($("theme").value);
 function openProject(id,chat) {
   checkout=id;
   $("choose").hidden=true;
@@ -816,7 +971,7 @@ function openProject(id,chat) {
   refresh(chat);
 }
 async function start(){
-  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.8.4"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.9.0"},appCapabilities:{},protocolVersion:"2026-01-26"});
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");
@@ -834,4 +989,108 @@ async function start(){
     if(!Object.keys(config.choices).length) note("Enable a local checkout to start tracking changes.");
   }
 }
+// Keep shortcuts and their legend together. No key authorizes a commit.
+const guide=$("shortcuts"), keyButton=$("keys");
+let guideTimer, pinned=false;
+function showKeys(show,lock=false) {
+  clearTimeout(guideTimer);
+  pinned=show && lock;
+  guide.hidden=!show;
+  keyButton.setAttribute("aria-expanded",String(show));
+}
+function leaveKeys() {
+  clearTimeout(guideTimer);
+  if(!pinned) guideTimer=setTimeout(()=>showKeys(false),280);
+}
+keyButton.onmouseenter=()=>{
+  clearTimeout(guideTimer);
+  if(guide.hidden) guideTimer=setTimeout(()=>showKeys(true),520);
+};
+keyButton.onclick=()=>showKeys(!pinned,true);
+keyButton.onmouseleave=guide.onmouseleave=leaveKeys;
+guide.onmouseenter=()=>clearTimeout(guideTimer);
+$("hideKeys").onclick=()=>showKeys(false);
+document.addEventListener("pointerdown",e=>{
+  if(!guide.contains(e.target) && !keyButton.contains(e.target)) showKeys(false);
+});
+
+function currentFile() {
+  const entries=Array.from($("files").querySelectorAll("details"));
+  const focus=document.activeElement?.closest("#files details");
+  const top=$("diffBar").getBoundingClientRect().bottom;
+  return focus && focus.getBoundingClientRect().bottom>top && focus.getBoundingClientRect().top<innerHeight ?
+    focus : entries.find(e=>e.getBoundingClientRect().bottom>top);
+}
+function stepFile(direction) {
+  const entries=Array.from($("files").querySelectorAll("details"));
+  const current=currentFile();
+  const next=entries[entries.indexOf(current)+direction];
+  if(!next) return toast(direction>0?"Last file":"First file");
+  next.open=true;
+  next.firstElementChild.focus({preventScroll:true});
+  next.scrollIntoView({block:"start"});
+  for(const link of $("tree").querySelectorAll(".leaf button:not(.copy)"))
+    link.classList.toggle("current",link.title===next.dataset.path);
+}
+function stepChange(direction) {
+  const changed=e=>e?.matches(".added,.removed") || e?.querySelector(".added,.removed");
+  const items=new Set();
+  for(const cell of $("files").querySelectorAll("details[open] .cell.added,details[open] .cell.removed")) {
+    const row=cell.closest(".row") || cell;
+    if(!changed(row.previousElementSibling)) items.add(row);
+  }
+  const list=Array.from(items);
+  if(direction<0) list.reverse();
+  for(const row of list) {
+    const entry=row.closest("details");
+    const y=$("diffBar").offsetHeight+entry.firstElementChild.offsetHeight;
+    const delta=row.getBoundingClientRect().top-y;
+    if(delta*direction>2) {
+      entry.firstElementChild.focus({preventScroll:true});
+      window.scrollBy(0,delta);
+      return;
+    }
+  }
+  toast(direction>0?"Last change in open files":"First change in open files");
+}
+function stepChat(direction) {
+  const chat=chats[chats.findIndex(c=>c.id===active?.id)+direction];
+  if(chat) refresh(chat.id);
+  else toast(direction>0?"Last chat":"First chat");
+}
+function toggleReview() {
+  const button=currentFile()?.querySelector(".fileReview");
+  if(button && !button.disabled) button.click();
+}
+const bindings=[
+  ["J","Next file",()=>stepFile(1)],["K","Previous file",()=>stepFile(-1)],
+  ["N","Next change in open files",()=>stepChange(1)],["P","Previous change in open files",()=>stepChange(-1)],
+  ["[","Previous chat",()=>stepChat(-1)],["]","Next chat",()=>stepChat(1)],
+  ["V","Toggle file reviewed",toggleReview],
+  ["H","Show or hide reviewed files",()=>{if(!$("hideLabel").hidden) $("hideReviewed").click();}],
+  ["/","Find a file",()=>$("search").focus()],
+  ["S","Switch Split / Unified",()=>{layout.value=layout.value==="Split"?"Unified":"Split";layout.onchange();}],
+  ["B","Toggle sidebar",()=>$("toggle").click()],
+  ["?","Show or hide shortcuts",()=>showKeys(guide.hidden,true)]
+];
+for(const [key,label] of bindings) {
+  const item=element("div");
+  item.append(element("kbd",key),element("span",label));
+  $("bindings").append(item);
+}
+document.addEventListener("keydown",e=>{
+  if(e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || $("confirm").open) return;
+  if(e.key==="Escape") {
+    showKeys(false);
+    if(e.target===$("search")) e.target.blur();
+    return;
+  }
+  if(e.target.closest("input,select,textarea,[contenteditable]") || (e.shiftKey && e.key!=="?")) return;
+  const match=bindings.find(([key])=>key===e.key.toUpperCase());
+  if(!match) return;
+  e.preventDefault();
+  if(e.repeat || (match[0]!=="?" && (!active || busy || pending || loading))) return;
+  if(match[0]!=="?") showKeys(false);
+  match[2]();
+});
 start().catch(e=>note(e.message));

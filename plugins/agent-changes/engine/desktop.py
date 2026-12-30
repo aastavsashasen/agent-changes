@@ -10,7 +10,8 @@ import sqlite3
 import sys
 import time
 
-from changes import Conflict, edits_for, new_task, view
+from changes import Conflict, edits_for, new_task
+from inspection import has_pending, pending_paths
 from repository import discover
 from tracker import ingest, sync, transaction
 
@@ -153,7 +154,7 @@ def dispatch(args):
         with transaction(repo) as state:
             sync(repo, state, home)
             task = state["tasks"].get(chat)
-            changed = bool(task and (view(task) or task["errors"] or task["staged"]))
+            changed = has_pending(task, pending_paths(repo, state["head"]))
             links = state.get("linked", {})
         if not changed and links:
             from server import linked_repo
@@ -162,7 +163,7 @@ def dispatch(args):
                 with transaction(other) as state:
                     sync(other, state, source(other))
                     task = state["tasks"].get(chat)
-                    if task and (view(task) or task["errors"] or task["staged"]):
+                    if has_pending(task, pending_paths(other, state["head"])):
                         changed = True
                         break
         if args.if_changed and not changed:

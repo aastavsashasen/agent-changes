@@ -75,8 +75,12 @@ per local checkout and branch. Run enable separately for another branch.
    If the toolbar reports an older process, context is fixed at four lines.
    Use **Open file** for the current working copy until active tasks finish.
    Then quit ChatGPT from the tray and reopen it to load the new process.
-4. Mark a checkpoint to compare further edits. The whole chat, changes since
-   review, last editing turn and prior checkpoints remain separate views.
+4. Choose **Mark reviewed** on a file or press **V** to save your place.
+   A check in the explorer shows what you have read. A further edit brings
+   the file back into **Since my last review**. Click **Reviewed** to undo.
+   **Hide reviewed** filters the list. **Mark all reviewed** records a
+   checkpoint for the entire chat in the selected repository, including
+   filtered files. Review marks never authorize a commit.
 5. Expand **All chat changes summary** for the full chat in this repository.
    Hover over or focus **?** next to Commit for the fixed model and the
    actual prompt, including the proposed patch or disclosed excerpts.
@@ -87,6 +91,31 @@ per local checkout and branch. Run enable separately for another branch.
    or propose a message. The local executor checks the result and writes only
    that revision. No push or other repository is included. You can still
    approve a reviewed revision by a later prompt in the owning chat.
+
+### Comparing work from parallel chats
+
+- **All chat changes** compares pending changes with the committed version.
+  **Since my last review** compares those paths with their last reviewed text.
+  A file rewritten after review can have different line counts in these views.
+  Completed changes leave both views. Choose a checkpoint to see past work.
+- **Compare edits** shows two chats side by side using line numbers from
+  the original file. Red marks identify competing edits. For separate edits,
+  **Combined preview** shows the result for that pair only. It never writes
+  a file, resolves a conflict or changes approval requirements.
+- Moves use one row showing both paths. Search by either path. Explicit moves
+  show only changes to the contents. A **Likely move** is a display hint based
+  on unique matching content or a similar file with the same name. The Git
+  proposal retains both paths. **Hide whitespace-only edits** filters files
+  when available. Indentation can matter. Review these files before committing.
+
+### Keyboard shortcuts
+
+Hover over **Shortcuts** in the upper right, click the keyboard icon or press
+**?** for the guide. Press **Esc** to close it. Use **J / K** for next and
+previous file, **N / P** for changes in open files, **[ / ]** for chats,
+**V** to toggle file review, **H** to hide reviewed files, **/** to search,
+**S** to switch layouts and **B** for the sidebar. Shortcuts pause while
+typing. There is no commit shortcut.
 
 The [agent workflow](plugins/agent-changes/README.md) covers generated files,
 dependencies, isolated commits, and known limits.

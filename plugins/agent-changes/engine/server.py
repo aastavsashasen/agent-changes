@@ -7,8 +7,9 @@ import sqlite3
 import threading
 import time
 
-from changes import Conflict, lines, revision, view
-from review import catalog, parser, run
+from changes import Conflict, lines, revision
+from inspection import comparison, display_files, review_paths
+from review import catalog, parser, run, summary
 from tracker import transaction, sync
 from desktop import source
 from repository import discover
@@ -72,15 +73,17 @@ class Workspace:
             if op == "list" and self.cache and self.next > time.monotonic():
                 return self.cache
             repo = self.repo
-            if op in ("list", "refresh", "mark"):
+            if op in ("list", "refresh", "mark", "mark-file", "unmark-file"):
                 if repo.git("symbolic-ref", "-q", "HEAD").decode().strip() != repo.branch:
                     raise Conflict("Your branch changed. Reopen Agent Changes on the new branch.")
+                if op in ("mark-file", "unmark-file"):
+                    return self.mark_file(request)
                 if op == "mark":
                     return self.mark(request)
                 with transaction(repo) as state:
                     sync(repo, state, self.home)
                     data = catalog(repo, state)
-                    data.update(repo=repo.root.name, root=str(repo.root), branch=repo.branch.removeprefix("refs/heads/"),
+                    data.update(fileReviews=True, repo=repo.root.name, root=str(repo.root), branch=repo.branch.removeprefix("refs/heads/"),
                                 mode="Local receipts" if self.home else "Hooks")
                 data["projects"] = {}
                 if not getattr(self, "child", False):
@@ -97,16 +100,14 @@ class Workspace:
                 self.cache = data
                 self.next = time.monotonic() + 4
                 return data
-            if op not in ("file", "context") or not self.cache:
+            if op not in ("file", "context", "compare") or not self.cache:
                 raise Conflict("Unknown request")
             task = self.state["tasks"][request["id"]]
             if request["revision"] != revision(task):
                 raise Conflict("This review changed. Refresh it.")
-            scope = request["scope"]
-            if scope in ("base", "last", "reviewed"):
-                files = view(task, scope)
-            else:
-                files = task["history"][scope]["files"]
+            if op == "compare":
+                return comparison(self.state, request["id"], request["path"])
+            files = display_files(task, request["scope"])
             if op == "context":
                 # Keep context in the same revision and scope as the diff, even
                 # when another chat has since changed this file on disk.
@@ -119,6 +120,32 @@ class Workspace:
             if "path" not in request:
                 return list(files)
             return groups(files[request["path"]], request.get("context"))
+
+    def mark_file(self, request):
+        """Save a per-path comparison point without creating an approval or Git change."""
+        chat, digest, path = request["id"], request["revision"], request["path"]
+        snapshot = self.state["tasks"][chat] if self.cache else None
+        if not snapshot or digest != revision(snapshot):
+            raise Conflict("Refresh before marking this file.")
+        paths = review_paths(snapshot, path)
+        source_key = "after" if request["op"] == "mark-file" else "base"
+        with transaction(self.repo) as state:
+            sync(self.repo, state, self.home)
+            live = state["tasks"].get(chat)
+            if (not live or revision(live) != digest or paths != review_paths(live, path)
+                    or any(p in live["errors"] for p in paths)):
+                raise Conflict("The file changed or needs reconciliation. Refresh before reviewing it.")
+            for p in paths:
+                rec = live["files"][p]
+                rec["reviewed"] = rec[source_key]
+        for p in paths:
+            rec = snapshot["files"][p]
+            rec["reviewed"] = rec[source_key]
+        remaining = summary(snapshot, "reviewed")
+        current = next(c for c in self.cache["chats"] if c["id"] == chat)
+        current["scopes"]["reviewed"] = remaining
+        self.next = 0
+        return dict(reviewed=remaining)
 
     def mark(self, request):
         """Validate the live revision, but update only this checkpoint in the open snapshot."""

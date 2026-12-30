@@ -11,28 +11,42 @@ import sys
 import time
 
 from changes import Conflict, apply_diff, lines, new_task, revision, view
+from inspection import display_files, has_pending, moved_paths, pending_paths
 from repository import discover
 from tracker import finish_capture, issues, reserve, sync, transaction
 
 
-def summary(task, scope):
+def summary(task, scope, moves=None):
     result = []
-    for path, pair in view(task, scope).items():
+    moves = moved_paths(task) if moves is None else moves
+    for path, pair in display_files(task, scope, moves).items():
         before, after = pair["before"], pair["after"]
         diff = list(unified_diff(lines(before), lines(after), n=0))[2:]
-        result.append(dict(path=path, added=sum(line.startswith("+") for line in diff),
-                           removed=sum(line.startswith("-") for line in diff),
-                           status="A" if before is None else "D" if after is None else "M"))
+        item = dict(path=path, added=sum(line.startswith("+") for line in diff),
+                    removed=sum(line.startswith("-") for line in diff),
+                    status="A" if before is None else "D" if after is None else "M")
+        if "source" in pair:
+            item.update(status="R", source=pair["source"], pure=before == after,
+                        inferred=pair["source"] not in task["moves"])
+        if before is not None and after is not None and before != after and before.split() == after.split():
+            item["whitespace"] = True
+        result.append(item)
     return result
+
+
+def scopes(task):
+    moves = moved_paths(task)
+    return {key: summary(task, key, moves) for key in ("base", "reviewed", "last")}
 
 
 def catalog(repo, state):
     reviews = []
     covered = set()
+    pending = pending_paths(repo, state["head"])
     for chat, task in state["tasks"].items():
-        problems, shared = issues(repo, state, chat)
-        if not view(task) and not task["staged"] and not problems:
+        if not has_pending(task, pending):
             continue
+        problems, shared = issues(repo, state, chat)
         covered.update(view(task))
         digest = revision(task)
         details = task.get("summary", {})
@@ -43,12 +57,9 @@ def catalog(repo, state):
                             staged=repo.staged(task), updated=task.get("updated", 0),
                             history=[{"id": key, "time": entry["time"]} for key, entry in
                                      task.get("history", {}).items()],
-                            scopes={key: summary(task, key) for key in ("base", "reviewed", "last")}))
-    pending = repo.git("diff", state["head"], "--name-only", "--no-renames", "-z").decode()
-    pending += repo.git("diff", "--cached", state["head"], "--name-only", "--no-renames", "-z").decode()
-    pending += repo.git("ls-files", "--others", "--exclude-standard", "-z").decode()
+                            scopes=scopes(task)))
     return dict(chats=sorted(reviews, key=lambda t: -t["updated"]),
-                unassigned=sorted(set(pending.split("\0")) - covered - {""}),
+                unassigned=sorted(pending - covered),
                 head=state["head"], since=state["since"])
 
 

@@ -35,6 +35,13 @@ def operations(original, updated):
     return result
 
 
+def overlaps(first, second):
+    """Two edits use the same original lines or insertion boundary."""
+    start, end, _ = first
+    a, b, _ = second
+    return max(a, start) < min(b, end) or a == start or start < a < end or a < start < b
+
+
 def merge(base, left, right, *, independent=False):
     """Three-way line merge. Preserve disjoint edits, refuse competing replacements."""
     if left == right and independent and left != base:
@@ -52,9 +59,9 @@ def merge(base, left, right, *, independent=False):
             if independent:
                 raise Conflict(f"Both chats claim an edit at line {a + 1}")
             continue
-        for start, end, _ in changes:
-            if max(a, start) < min(b, end) or a == start or start < a < end or a < start < b:
-                raise Conflict(f"Overlapping edits near original line {max(a, start) + 1}")
+        for prior in changes:
+            if overlaps(prior, (a, b, replacement)):
+                raise Conflict(f"Overlapping edits near original line {max(a, prior[0]) + 1}")
         changes.append((a, b, replacement))
     for start, end, replacement in sorted(changes, reverse=True):
         old[start:end] = replacement
@@ -162,4 +169,5 @@ def record(task, turn, path, change, base, destination=None):
 
 def view(task, scope="base"):
     return {path: {"before": rec[scope], "after": rec["after"]}
-            for path, rec in task["files"].items() if rec[scope] != rec["after"]}
+            for path, rec in task["files"].items()
+            if rec["base"] != rec["after"] and rec[scope] != rec["after"]}

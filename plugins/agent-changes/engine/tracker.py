@@ -129,9 +129,43 @@ def receive(state, chat, path, title):
                 yield when, chat, turn, item["changes"]
 
 
+MOVE_ERROR = "A pending move changed upstream. Reconcile the paths."
+
+
+def retire_moves(repo, task, head):
+    """A move committed outside AC can already be complete, even in an old store."""
+    paths = set(task["moves"]) | set(task["moves"].values())
+    if not paths:
+        return
+    latest = repo.contents(head, paths)
+    for src, dest in list(task["moves"].items()):
+        pair = (src, dest)
+        if any(p not in task["files"] or latest[p] != task["files"][p]["after"]
+               or p in task.get("pending", {}) or task["errors"].get(p) not in (None, MOVE_ERROR)
+               for p in pair) or latest[dest] is None:
+            continue
+        # Keep unresolved or partly committed moves for reconciliation. Never
+        # interpret another chat's staged work as proof that a move landed.
+        if any(p in task["staged"] and task["staged"][p] != latest[p] for p in pair):
+            continue
+        del task["moves"][src]
+        for p in pair:
+            task["errors"].pop(p, None)
+            task["staged"].pop(p, None)
+            del task["files"][p]
+
+
 def rebase(repo, state, head):
     """Preserve independent edits across unrelated commits and completed renames."""
     old = state["head"]
+    # Older builds advanced the recorded HEAD after flagging both ends of a
+    # completed rename. Reconcile those records even without a new commit.
+    for chat, task in list(state["tasks"].items()):
+        if not task["moves"] or (old == head and MOVE_ERROR not in task["errors"].values()):
+            continue
+        retire_moves(repo, task, head)
+        if not view(task) and not task["staged"] and not task["errors"]:
+            del state["tasks"][chat]
     if old == head:
         return
     tokens = repo.git("diff", "--name-status", "-z", "-M", old, head).decode().split("\0")
@@ -152,9 +186,15 @@ def rebase(repo, state, head):
             if target == path and rec["base"] == latest[target]:
                 continue
             if path in task["moves"] or target != path and target in task["files"]:
-                task["errors"][path] = "A pending move changed upstream. Reconcile the paths."
+                task["errors"][path] = MOVE_ERROR
                 continue
             try:
+                if (rec["after"] == latest[target] and path == target and path not in task["errors"]
+                        and path not in task["moves"].values()
+                        and task["staged"].get(path, rec["after"]) == rec["after"]):
+                    task["files"].pop(path)
+                    task["staged"].pop(path, None)
+                    continue
                 fresh = {key: merge(rec["base"], value, latest[target]) for key, value in rec.items()}
                 if path in task["staged"]:
                     projected = merge(rec["base"], task["staged"][path], latest[target])
@@ -322,6 +362,7 @@ def issues(repo, state, chat):
             if chat == other:
                 continue
             if path in peer["moves"]:
+                shared.setdefault(path, []).append(peer["title"])
                 problems[path] = f"Waiting for {peer['title']} to move this to {peer['moves'][path]}"
                 continue
             if path in peer["errors"]:

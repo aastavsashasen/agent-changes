@@ -163,6 +163,21 @@ class Viewer(unittest.TestCase):
         # Service the headless host over stdio using the real app-only action handler.
         panel = Panel()
         panel.workspaces["test"] = self.workspace
+        controls = self.make_repo("controls")
+        original = "first\nmiddle\nlast\n"
+        (controls.root / "common.txt").write_text(original)
+        (controls.root / "old.txt").write_bytes(b"move\n")
+        controls.git("add", ".")
+        controls.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                     "-c", "core.hooksPath=no-hooks", "-c", "commit.gpgsign=false", "commit", "-qm", "Before")
+        with transaction(controls) as state:
+            for owner, before, after in (("owner","first","mine"), ("same","first","theirs"), ("other","last","separate")):
+                state["streams"][owner] = dict(title=owner, turn="1")
+                ingest(controls, state, owner, "1", {"common.txt": edits_for(original, original.replace(before,after))})
+            (controls.root / "common.txt").write_text("mine\nmiddle\nseparate\n")
+            (controls.root / "old.txt").rename(controls.root / "renamed.txt")
+            ingest(controls, state, "owner", "1", {"old.txt": dict(edits_for("move\n","move\n"),move_path="renamed.txt")})
+        panel.workspaces["controls"] = Workspace(controls, None)
         # Same chat and path in a second repository, with independent folds.
         other = self.make_repo("linked")
         with transaction(other) as state:
@@ -182,7 +197,8 @@ class Viewer(unittest.TestCase):
                 changed = revised = False
                 for line in child.stdout:
                     request = json.loads(line)
-                    self.assertIn(request["op"], ("list","refresh","prompt","file","context","preview","mark"))
+                    self.assertIn(request["op"], ("list","refresh","prompt","file","context","preview","mark",
+                                                  "mark-file","unmark-file","compare"))
                     self.assertNotIn("thread", request)
                     if not changed and request["op"] == "context" and request["id"] == "C":
                         self.change_other_chat(parallel)
