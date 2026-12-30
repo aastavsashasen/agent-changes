@@ -19,17 +19,22 @@ from tracker import ingest, transaction
 
 
 class Viewer(unittest.TestCase):
-    def setUp(self):
+    def make_repo(self, name):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         folder = Path(temp.name)
-        root = folder / "project"
+        root = folder / name
         subprocess.run(["git", "init", "-qb", "main", str(root)], check=True)
-        self.repo = repo = Repository(root)
+        repo = Repository(root)
         repo.output = folder / "private"
         repo.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "-c", "core.hooksPath=no-hooks", "-c", "commit.gpgsign=false",
                  "commit", "-qm", "Initial", "--allow-empty")
+        return repo
+
+    def setUp(self):
+        self.repo = repo = self.make_repo("project")
+        root = repo.root
         with transaction(repo) as state:
             original = "".join(f"line {n}\n" for n in range(1, 631))
             for id in "ABC":
@@ -66,11 +71,11 @@ class Viewer(unittest.TestCase):
         self.assertEqual(next(c for c in marked["chats"] if c["id"] == "A")["scopes"]["reviewed"], [])
         self.assertEqual(self.repo.git("diff","--cached","--name-only"),b"A.py\nlib/extra.py\n")
 
-    def change_other_chat(self):
-        (self.repo.root / "parallel.py").write_bytes(b"updated\n")
+    def change_other_chat(self, text="updated\n"):
+        (self.repo.root / "parallel.py").write_bytes(text.encode())
         with transaction(self.repo) as state:
             ingest(self.repo, state, "11111111-1111-1111-1111-111111111111", "3",
-                   {"parallel.py": edits_for(None, "updated\n")})
+                   {"parallel.py": edits_for(None, text)})
 
     def test_checkpoint_does_not_reload_other_chats(self):
         w = self.workspace
@@ -158,25 +163,45 @@ class Viewer(unittest.TestCase):
         # Service the headless host over stdio using the real app-only action handler.
         panel = Panel()
         panel.workspaces["test"] = self.workspace
+        # Same chat and path in a second repository, with independent folds.
+        other = self.make_repo("linked")
+        with transaction(other) as state:
+            state["streams"]["A"] = dict(title="Chat A", turn="1")
+            (other.root / "A.py").write_bytes(b"linked file\n")
+            ingest(other, state, "A", "1", {"A.py": edits_for(None, "linked file\n")})
+        self.workspace.children["linked"] = Workspace(other, None)
+        with transaction(self.repo) as state:
+            state["linked"] = {"linked": str(other.root)}
         with patch("os.startfile", create=True) as launch, subprocess.Popen(
                 ["node", str(Path(__file__).with_name("browser.cjs"))],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             try:
                 child.stdin.write(json.dumps(component()).encode() + b"\n")
                 child.stdin.flush()
-                changed = False
+                parallel = "".join(f"parallel {n}\n" for n in range(1, 651))
+                changed = revised = False
                 for line in child.stdout:
                     request = json.loads(line)
                     self.assertIn(request["op"], ("list","refresh","prompt","file","context","preview","mark"))
                     self.assertNotIn("thread", request)
                     if not changed and request["op"] == "context" and request["id"] == "C":
-                        self.change_other_chat()
+                        self.change_other_chat(parallel)
                         changed = True
+                    # B's open snapshot stays stable until the user comes back.
+                    if not revised and request.get("path") == "parallel.py":
+                        after = parallel.replace("parallel 530\n", "revised 530\n")
+                        (self.repo.root / "parallel.py").write_bytes(after.encode())
+                        (self.repo.root / "ahead.py").write_bytes(b"first\n")
+                        with transaction(self.repo) as state:
+                            ingest(self.repo, state, request["id"], "4", {
+                                "ahead.py": edits_for(None, "first\n"),
+                                "parallel.py": edits_for(parallel, after)})
+                        revised = True
                     result = panel.call("tools/call", dict(name="review_action", arguments=request))
                     child.stdin.write(json.dumps(result).encode() + b"\n")
                     child.stdin.flush()
                 self.assertEqual(child.wait(timeout=10), 0)
-                self.assertTrue(changed)
+                self.assertTrue(changed and revised)
             finally:
                 if child.poll() is None:
                     child.kill()

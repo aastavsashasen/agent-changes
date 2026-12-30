@@ -1,6 +1,6 @@
 {
   "name": "agent-changes",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Review each local Codex chat on a shared branch. Compare turns, mark checkpoints and isolate approved Git changes.",
   "extensions": {
     "com.openai": {

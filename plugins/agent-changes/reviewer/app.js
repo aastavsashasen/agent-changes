@@ -233,7 +233,7 @@ document.addEventListener("selectionchange",()=>{
 });
 $("range").onmousedown=e=>e.preventDefault();
 const loaded=new WeakMap();
-function paint(body,model) {
+function paint(body,model,visibleRows=0) {
   const split=layout.value==="Split";
   function* stream() {
     // The open iterator may outlive a gap that has since been expanded.
@@ -244,7 +244,7 @@ function paint(body,model) {
   }
   // Unified uses two rows for a replacement that takes one row in Split.
   // Once the whole file is visible, switching layouts must keep its tail.
-  const initialRows=model.complete ? Infinity : Math.max(450,body.childElementCount);
+  const initialRows=model.complete ? Infinity : Math.max(450,body.childElementCount,visibleRows);
   body.replaceChildren();
   if(!model.parts.length) body.append(element("p","Empty file or metadata change","hunk"));
   const lines=stream();
@@ -269,7 +269,42 @@ function setCompatibility(legacy) {
   $("context").disabled=$("step").disabled=legacy;
   $("compat").hidden=!legacy;
 }
-async function renderFile(body,path) {
+// A manually revealed block is a standalone group of equal lines. Remember
+// its bounds only. Re-read the text against the current revision on return.
+function revealedRanges(parts) {
+  const ranges=[];
+  for(const part of parts || []) {
+    if(part.length!==1 || part[0][0]!=="equal") continue;
+    const [,,,start,lines]=part[0], last=ranges.at(-1);
+    if(last?.end===start) last.end+=lines.length;
+    else ranges.push({start,end:start+lines.length});
+  }
+  return ranges;
+}
+async function restoreRanges(body,model,ranges) {
+  const parts=[];
+  for(const gap of model.parts) {
+    if(Array.isArray(gap)) {parts.push(gap);continue;}
+    let cursor=gap.b;
+    const limit=gap.b+gap.count;
+    const original=n=>gap.a+(n-gap.b);
+    const hidden=end=>({...gap,a:original(cursor),b:cursor,count:end-cursor});
+    for(const range of ranges) {
+      if(range.start>=limit) break;
+      const start=Math.max(cursor,range.start),end=Math.min(limit,range.end);
+      if(start>=end) continue;
+      if(cursor<start) parts.push(hidden(start));
+      if(!body.isConnected || loaded.get(body)!==model) return;
+      const text=await api("context",{...model.request,start,count:end-start});
+      if(!Array.isArray(text) || text.length!==end-start) throw Error("Refresh to restore hidden lines.");
+      parts.push([["equal",original(start),text,start,text]]);
+      cursor=end;
+    }
+    if(cursor<limit) parts.push(hidden(limit));
+  }
+  model.parts=parts;
+}
+async function renderFile(body,path,resume) {
   const context=Number($("context").value);
   const current=loaded.get(body);
   if(current?.context===context) return;
@@ -286,7 +321,12 @@ async function renderFile(body,path) {
     setCompatibility(model.legacy);
     if(!model.legacy && context!==Number($("context").value)) return renderFile(body,path);
     model.parts=sections(model.legacy?{groups:response,total:0}:response);
-    paint(body,model);
+    if(!model.legacy && resume?.context===context && resume.ranges.length) {
+      try {await restoreRanges(body,model,resume.ranges);}
+      catch(error) {if(body.isConnected && loaded.get(body)===model) toast(error.message);}
+      if(!body.isConnected || loaded.get(body)!==model) return;
+    }
+    paint(body,model,resume?.rows);
   } catch(e) {
     if(loaded.get(body)!==model) return;
     loaded.delete(body);
@@ -301,6 +341,7 @@ function treeRow(f,entry,folders) {
     prefix+=folder+"/";
     if(!folders.has(prefix)) {
       const node=element("details");
+      node.dataset.folder=prefix;
       node.open=true;
       node.append(element("summary",folder));
       folders.set(prefix,node);
@@ -318,6 +359,7 @@ function treeRow(f,entry,folders) {
   };
   row.append(element("small",f.status || "",f.status || ""),link,copyButton(absolute(f.path),"Copy path"));
   branch.append(row);
+  return link;
 }
 // The host's file bridge accepts an absolute path only. It cannot select a
 // working diff. Never navigate to a thread or ask the model to handle a click.
@@ -402,8 +444,73 @@ document.addEventListener("pointerdown",e=>{
   if(!e.target.closest(".commitGroup")) closeHelp();
   if(!e.target.closest(".settingHelp, .setting [role=tooltip]")) hideSettingTip();
 });
-async function files() {
+// Panel-local reading positions. Titles and paths can repeat across chats
+// and linked repositories, so key by the two stable IDs.
+const positions=new Map();
+let restoring=0;
+for(const event of ["wheel","pointerdown","touchstart","keydown"]) {
+  window.addEventListener(event,()=>{restoring=0;},{capture:true,passive:true});
+}
+function rememberPosition() {
+  if(!active || restoring) return;
+  const chat=positions.get(active.id) || {repos:new Map()};
+  chat.project=project;
+  positions.set(active.id,chat);
+  const open=new Map();
+  const entries=$("files").querySelectorAll("details");
+  for(const entry of entries) {
+    if(!entry.open) continue;
+    const body=entry.lastElementChild, model=loaded.get(body);
+    open.set(entry.dataset.path,{
+      // Exclude the pagination button, or allow a final iterator check.
+      rows:model?.complete ? body.childElementCount+1 : Math.max(0,body.childElementCount-1),
+      context:model?.context,ranges:revealedRanges(model?.parts)
+    });
+  }
+  const place={
+    scope,open,y:scrollY,filter:$("search").value,summary:$("summary").open,
+    current:$("tree").querySelector(".current")?.title,
+    folded:new Set(Array.from($("tree").querySelectorAll("details:not([open])"),d=>d.dataset.folder)),
+    tree:$("tree").scrollTop,sidebar:$("sidebar").scrollTop
+  };
+  // Keep a line at its screen position even when files get added above it.
+  const top=$("diffBar").getBoundingClientRect().bottom;
+  for(const entry of entries) {
+    const box=entry.getBoundingClientRect();
+    if(box.bottom<=top) continue;
+    if(box.top>top) break;
+    place.path=entry.dataset.path;
+    place.offset=box.top;
+    const y=Math.ceil(entry.firstElementChild.getBoundingClientRect().bottom)+1;
+    const hit=document.elementFromPoint(box.left+8,y);
+    const cell=hit?.closest(".row")?.querySelector(".cell[data-line]") || hit?.closest(".cell[data-line]");
+    if(cell && entry.contains(cell)) {
+      place.line=cell.dataset.line;
+      place.side=cell.dataset.side;
+      place.lineTop=cell.getBoundingClientRect().top;
+    }
+    break;
+  }
+  chat.repos.set(project,place);
+}
+function restorePosition(place) {
+  $("sidebar").scrollTop=place.sidebar;
+  $("tree").scrollTop=place.tree;
+  const entry=place.path && Array.from($("files").children).find(e=>e.dataset.path===place.path);
+  let y=place.y;
+  if(entry) {
+    const line=place.line && entry.querySelector('.cell[data-side="'+place.side+'"][data-line="'+place.line+'"]');
+    const box=entry.getBoundingClientRect();
+    const bar=$("diffBar").offsetHeight;
+    // If the file got shorter, fall back to the file header.
+    const offset=place.offset+box.height>bar ? place.offset : bar;
+    y=line ? scrollY+line.getBoundingClientRect().top-place.lineTop : scrollY+box.top-offset;
+  }
+  window.scrollTo(0,y);
+}
+async function files(place) {
   const version = ++generation;
+  restoring=place ? version : 0;
   const box = $("files"), folders=new Map();
   box.replaceChildren();
   $("tree").replaceChildren();
@@ -419,6 +526,7 @@ async function files() {
   $("expand").textContent = "Expand all files";
   if (!filtered.length) box.append(element("p",search ? "No matching files" :
     scope==="reviewed" ? "All caught up. No new changes since your checkpoint." : "No changes in this view.","empty"));
+  const loads=[];
   for (const f of filtered) {
     const entry=element("details"), label=element("summary"), body=element("div");
     entry.dataset.path=f.path;
@@ -433,10 +541,26 @@ async function files() {
     entry.append(label);
     if (active.shared[f.path]) entry.append(element("div","Shared with "+active.shared[f.path].join(", "),"hunk"));
     entry.append(body);
-    entry.ontoggle=()=>{if (entry.open) renderFile(body,f.path);};
+    entry.ontoggle=()=>{if (entry.open && entry.isConnected) renderFile(body,f.path);};
     box.append(entry);
-    treeRow(f,entry,folders);
-    if (box.children.length===1) entry.open=true;
+    const link=treeRow(f,entry,folders);
+    if(place?.current===f.path) link.classList.add("current");
+    if(place ? place.open.has(f.path) : box.children.length===1) {
+      entry.open=true;
+      loads.push(renderFile(body,f.path,place?.open.get(f.path)));
+    }
+  }
+  if(!place) return;
+  for(const folder of place.folded) {
+    const node=folders.get(folder);
+    if(node) node.open=false;
+  }
+  if(filtered.length && loads.length===filtered.length) $("expand").textContent="Collapse all files";
+  // All open files above the reading position must finish laying out first.
+  await Promise.all(loads);
+  if(restoring===version) {
+    restoring=0;
+    restorePosition(place);
   }
 }
 function selectChat(id, which) {
@@ -445,12 +569,18 @@ function selectChat(id, which) {
   project=active?.project || "";
 }
 function pick(id,which) {
-  $("summary").open=false;
+  rememberPosition();
   selectChat(id,which);
-  scope="base";
-  $("search").value="";
-  render();
-  window.scrollTo(0,0);
+  resumeReview();
+}
+function resumeReview() {
+  let place=positions.get(active?.id)?.repos.get(project);
+  if(place && !scopes.includes(place.scope) && !active.history.some(h=>h.id===place.scope)) place=null;
+  scope=place?.scope || "base";
+  $("summary").open=!!place?.summary;
+  $("search").value=place?.filter || "";
+  if(!place) window.scrollTo(0,0);
+  render(false,place);
 }
 function fallbackSummary(list) {
   return [["A","Added"],["M","Updated"],["D","Removed"]].flatMap(([flag,verb])=>{
@@ -465,7 +595,7 @@ function enableButtons() {
   $("commit").disabled=busy || running || loading || !canCommit;
   $("commit").title=canCommit?"Review all files in this chat and repository":"Stage the full chat and resolve issues, then select All chat changes.";
 }
-function render(keepFiles=false) {
+function render(keepFiles=false,place) {
   closeHelp();
   $("summary").hidden=!active;
   $("help").disabled=!active;
@@ -478,11 +608,16 @@ function render(keepFiles=false) {
   $("bullets").replaceChildren();
   $("projects").replaceChildren();
   $("chats").replaceChildren();
+  $("jumpChat").hidden=chats.length<2;
+  $("jumpChat").replaceChildren(new Option("Chats",""));
+  $("jumpChat").options[0].disabled=true;
   for (const chat of chats) {
     const selected=active?.id===chat.id;
     const button=element("button",chat.title,selected?"active":"");
     button.title=chat.id;
     const duplicate=chats.filter(c=>c.title===chat.title).length>1;
+    const label=(selected?"✓ ":"")+chat.title+(duplicate?" · "+chat.id.slice(-6):"");
+    $("jumpChat").add(new Option(label,chat.id));
     button.append(element("small",(chat.items.some(t=>Object.keys(t.issues).length)?"⚠  ":"")+
       totals(chat.items.flatMap(t=>t.scopes.base))+(duplicate?" · "+chat.id.slice(-6):"")));
     button.onclick=()=>refresh(chat.id);
@@ -507,7 +642,7 @@ function render(keepFiles=false) {
     $("issues").append(element("div",path+" · "+problem));
   for (const b of $("scopes").children) b.classList.toggle("active",b.dataset.key===scope);
   enableButtons();
-  if(!keepFiles) files().catch(e=>note(e.message));
+  if(!keepFiles) files(place).catch(e=>note(e.message));
 }
 function renderHistory() {
   $("history").replaceChildren(new Option("Review history",""));
@@ -538,16 +673,13 @@ async function refresh(target=active?.id) {
     const next=await api("refresh");
     if(serial!==refreshId) return;
     const previous=active, oldScope=scope;
+    rememberPosition();
     indexReviews(next);
     const match=chats.find(t=>t.id===target);
-    selectChat(match?.id || chats[0]?.id, target===previous?.id ? project : "");
+    const id=match?.id || chats[0]?.id;
+    selectChat(id,positions.get(id)?.project || "");
     $("live").textContent=next.mode+" · "+new Date().toLocaleTimeString();
     const same=previous && active?.id===previous.id && project===previous.project;
-    if(!same) {
-      $("summary").open=false;
-      $("search").value="";
-      scope="base";
-    }
     if(!scopes.includes(scope) && !active?.history.some(h=>h.id===scope)) scope="base";
     // Leave expanded gaps and selection intact when only other chats changed.
     const keepFiles=same && oldScope===scope && !$("context").disabled &&
@@ -555,8 +687,8 @@ async function refresh(target=active?.id) {
       JSON.stringify(previous.shared)===JSON.stringify(active.shared) &&
       JSON.stringify(previous.scopes[scope])===JSON.stringify(active.scopes[scope]) &&
       Array.from($("files").querySelectorAll("details[open]")).every(e=>loaded.get(e.lastElementChild)?.parts);
-    render(keepFiles);
-    if(!same) window.scrollTo(0,0);
+    if(keepFiles) render(true);
+    else resumeReview();
     if($("notice").dataset.error) note("");
     delete $("notice").dataset.error;
   } catch(e) {
@@ -629,6 +761,11 @@ $("approve").onclick=async e=>{
   finally {running=false;enableButtons();}
 };
 $("refresh").onclick=()=>refresh();
+$("jumpChat").onchange=e=>{
+  const id=e.target.value;
+  e.target.selectedIndex=0;
+  refresh(id);
+};
 $("expand").onclick=()=>{
   const open=$("expand").textContent==="Expand all files";
   for (const row of $("files").children) row.open=open;
@@ -679,7 +816,7 @@ function openProject(id,chat) {
   refresh(chat);
 }
 async function start(){
-  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.8.3"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.8.4"},appCapabilities:{},protocolVersion:"2026-01-26"});
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");

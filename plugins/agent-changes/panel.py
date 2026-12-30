@@ -122,7 +122,7 @@ class Panel:
             version = params.get("protocolVersion")
             return dict(protocolVersion=version if version in ("2025-03-26", "2025-06-18", "2025-11-25")
                         else "2025-11-25", capabilities=dict(tools={}, resources={}),
-                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.8.3"))
+                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.8.4"))
         if method == "ping":
             return {}
         if method == "tools/list":

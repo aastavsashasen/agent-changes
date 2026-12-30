@@ -91,6 +91,12 @@ html{--bar-height:49px;scroll-padding-top:var(--bar-height)}
 #diffBar #compat{flex-basis:100%}
 #diffBar select{color:var(--ink);padding:4px 7px;font-variant-numeric:tabular-nums}
 #diffBar select:focus-visible{outline:2px solid var(--accent)}
+#jumpChat{width:74px;font-weight:600;color:var(--accent)}
+@media(min-width:901px){body:has(#layout:not(.collapsed)) #jumpChat{display:none}}
+@media(max-width:540px){
+  #diffBar:has(#jumpChat:not([hidden])){gap:6px}
+  #diffBar #jumpChat{width:66px;padding-inline:5px;align-self:end;font-size:12px}
+}
 #files details[open] summary{top:var(--bar-height)}
 #files .gap{
   display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px;

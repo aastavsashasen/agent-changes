@@ -52,6 +52,12 @@ per local checkout and branch. Run enable separately for another branch.
    in the sidebar (including the current chat), or when you press **Refresh**.
    Use **Refresh** to see newly added chats. Background edits leave your
    expanded files, revealed lines and reading position alone.
+   Switch chats in the sidebar or use **Chats** in the pinned toolbar when
+   space is tight. While this panel stays open, each chat remembers the
+   selected repository, and each repository remembers its open files,
+   filter, review view and reading position. Returning loads current changes
+   and tries to place the same line back on screen. Closing the panel
+   clears these positions.
 2. Select a chat, then a repository if more than one is linked. Choose a file
    in the explorer. Copy a path or a reference to an original or proposed line.
    Select code for a range reference. On supported hosts, **Open file**

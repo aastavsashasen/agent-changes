@@ -8,12 +8,13 @@
 <body>
 <header>
   <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-  <b title="Agent Changes 0.8.3"><i>±</i> Agent Changes</b><span id="repo"></span>
+  <b title="Agent Changes 0.8.4"><i>±</i> Agent Changes</b><span id="repo"></span>
   <small id="live" title="Last loaded. Select a chat or press Refresh to see newer edits.">Connecting…</small>
   <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
   <button id="refresh" title="Load current changes for all chats">Refresh</button>
 </header>
 <div id="diffBar" role="group" aria-label="Diff settings">
+  <select id="jumpChat" aria-label="Switch chat" title="Switch chat without losing your place" hidden></select>
   <div class="setting">
     <label for="mode">View</label>
     <button class="settingHelp" type="button" aria-label="About View" aria-describedby="viewTip">?</button>
