@@ -1,4 +1,5 @@
 "use strict";
+const panelVersion="0.9.2";
 const $ = id => document.getElementById(id);
 const element = (tag, text = "", css = "") => {
   const e = document.createElement(tag);
@@ -793,7 +794,7 @@ function render(keepFiles=false,place) {
   for (const [path,problem] of Object.entries({...active?.relocated,...active?.issues}))
     $("issues").append(element("div",path+" · "+problem));
   for (const b of $("scopes").children) b.classList.toggle("active",b.dataset.key===scope);
-  $("older").hidden=!!projects[""].fileReviews;
+  $("older").hidden=!active || !!active.committed || !!repo.fileReviews;
   enableButtons();
   showProgress();
   if(!keepFiles) files(place).catch(e=>note(e.message));
@@ -829,17 +830,19 @@ async function refresh(target=active?.id) {
   try {
     const next=await api("refresh");
     if(serial!==refreshId) return;
-    const previous=active, oldScope=scope;
+    const previous=active, oldScope=scope, hadReviewControls=!!reviewable();
     rememberPosition();
     indexReviews(next);
     const match=chats.find(t=>t.id===target);
     const id=match?.id || chats[0]?.id;
     selectChat(id,positions.get(id)?.project || "");
     $("live").textContent=next.mode+" · "+new Date().toLocaleTimeString();
+    $("brand").title="Agent Changes "+panelVersion+" · Service "+(next.serviceVersion || "version unknown");
     const same=previous && active?.id===previous.id && project===previous.project;
     if(!scopes.includes(scope) && !active?.history.some(h=>h.id===scope)) scope="base";
     // Leave expanded gaps and selection intact when only other chats changed.
-    const keepFiles=same && oldScope===scope && !$("context").disabled &&
+    // A reconnected service may add or remove review controls on unchanged files.
+    const keepFiles=same && oldScope===scope && hadReviewControls===!!reviewable() && !$("context").disabled &&
       previous.revision===active.revision && previous.updated===active.updated &&
       JSON.stringify(previous.shared)===JSON.stringify(active.shared) &&
       JSON.stringify(previous.issues)===JSON.stringify(active.issues) &&
@@ -984,7 +987,7 @@ function openProject(id,chat) {
   refresh(chat);
 }
 async function start(){
-  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:"0.9.1"},appCapabilities:{},protocolVersion:"2026-01-26"});
+  const host=await rpc("ui/initialize",{appInfo:{name:"Agent Changes",version:panelVersion},appCapabilities:{},protocolVersion:"2026-01-26"});
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");

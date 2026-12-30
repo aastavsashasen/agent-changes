@@ -8,7 +8,7 @@
 <body data-ac-theme="classic">
 <header>
   <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-  <b title="Agent Changes 0.9.1"><i>±</i> Agent Changes</b><span id="repo"></span>
+  <b id="brand" title="Agent Changes 0.9.2"><i>±</i> Agent Changes</b><span id="repo"></span>
   <small id="live" title="Last loaded. Select a chat or press Refresh to see newer edits.">Connecting…</small>
   <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
   <button id="refresh" title="Load current changes for all chats">Refresh</button>
@@ -46,7 +46,7 @@
   <small id="compat" role="status" hidden>Older plugin process · Restart ChatGPT after active tasks finish to expand lines.</small>
 </div>
 <div id="notice" role="status" hidden></div>
-<div id="older" hidden>Older AC service. After active tasks finish, quit and reopen ChatGPT for file reviews and comparisons.</div>
+<div id="older" role="status" hidden>File reviews and comparisons are unavailable for this repository. Press Refresh to check again. If this persists, finish active tasks, then fully quit ChatGPT (on Windows, use the system tray) and reopen it.</div>
 <div id="choose" hidden><h1>Choose an enabled project</h1></div>
 <div id="layout">
   <aside id="sidebar">

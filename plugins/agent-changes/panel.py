@@ -9,6 +9,8 @@ import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
+# A running service can outlive the installed files and the panel it serves.
+SERVICE_VERSION = json.loads((ROOT / "plugin.json").read_bytes())["version"]
 sys.path.insert(0, str(ROOT / "engine"))
 from desktop import source
 from repository import discover, data_path
@@ -122,7 +124,7 @@ class Panel:
             version = params.get("protocolVersion")
             return dict(protocolVersion=version if version in ("2025-03-26", "2025-06-18", "2025-11-25")
                         else "2025-11-25", capabilities=dict(tools={}, resources={}),
-                        serverInfo=dict(name="agent-changes", title="Agent Changes", version="0.9.1"))
+                        serverInfo=dict(name="agent-changes", title="Agent Changes", version=SERVICE_VERSION))
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -143,6 +145,8 @@ class Panel:
             if params["name"] == "review_action":
                 try:
                     result = self.action(params["arguments"])
+                    if params["arguments"]["op"] in ("list", "refresh"):
+                        result = dict(result, serviceVersion=SERVICE_VERSION)
                     return dict(content=[], _meta={"review": result})
                 except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
                     return dict(isError=True, content=[dict(type="text", text=str(error))])
