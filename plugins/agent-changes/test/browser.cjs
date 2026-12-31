@@ -18,9 +18,9 @@ const read = async()=>JSON.parse((await lines.next()).value);
     let legacy=false,delayNextLoad,controls=false,jobResult;
     const loads=[];
     await host.exposeFunction("action", async args=>{
-      if(controls && args.op==="projects") return {_meta:{review:{default:"controls",choices:{controls:"project"},focus:"owner"}}};
+      if(controls && args.op==="projects") return {_meta:{review:{default:"controls",choices:{controls:"project"},focus:"owner",refreshUpdates:true}}};
       if(args.op==="projects") return {_meta:{review:{
-        default:"test",choices:{test:"project"},focus:"11111111-1111-1111-1111-111111111111"
+        default:"test",choices:{test:"project"},focus:"11111111-1111-1111-1111-111111111111",refreshUpdates:true
       }}};
       if(args.op==="list" || args.op==="refresh") loads.push(args.op);
       // Exercise completion without a model call or a Git write.
@@ -33,7 +33,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
       if(args.op==="refresh" && delayNextLoad) {
         const delay=delayNextLoad;
         delayNextLoad=null;
-        await delay(result._meta.review);
+        await delay(result._meta.review,result._meta,args);
       }
       return result;
     });
@@ -44,10 +44,11 @@ const read = async()=>JSON.parse((await lines.next()).value);
       }});
     });
     await host.setContent('<style>body{margin:0}iframe{border:0;width:100%;height:100vh}</style><iframe></iframe>');
-    async function openPanel(thread,allow=true) {
+    async function openPanel(thread,allow=true,template=html) {
       await host.evaluate(({html,thread,allow})=>{
         const frame=document.querySelector("iframe");
         window.sent=[];
+        window.connections=0;
         window.onmessage=async event=>{
           const {method,id,params}=event.data;
           if(method==="ui/notifications/initialized" && thread)
@@ -55,9 +56,10 @@ const read = async()=>JSON.parse((await lines.next()).value);
               params:{arguments:{checkout:"test",chat:"A",thread}}},"*");
           if(!id) return;
           let result;
-          if(method==="ui/initialize")
+          if(method==="ui/initialize") {
+            window.connections++;
             result={hostCapabilities:allow?{experimental:{"openai/files":{}}}:{}};
-          else if(method==="tools/call") result=await window.action(params.arguments);
+          } else if(method==="tools/call") result=await window.action(params.arguments);
           else {
             window.sent.push({method,params});
             result=window.decline?{isError:true}:{};
@@ -65,7 +67,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
           event.source.postMessage({jsonrpc:"2.0",id,result},"*");
         };
         frame.srcdoc=html;
-      },{html,thread,allow});
+      },{html:template,thread,allow});
       const panel=host.frames()[1];
       await panel.waitForSelector("#chats button");
       return panel;
@@ -424,6 +426,11 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await frame.getByText(/is checking the approved revision/).waitFor();
     await switchTo("Chat B");
     assert.ok(await notice.isHidden(),"progress stays in the originating chat");
+    let duringJob;
+    delayNextLoad=(_,meta,args)=>{duringJob=args;};
+    await frame.click("#refresh");
+    await frame.waitForFunction(()=>document.getElementById("live").innerText.includes("Hooks"));
+    assert.ok(duringJob && !duringJob.panelVersion,"no panel replacement while polling a commit");
     finishJob({status:"failed",message:"Review declined. Retry later."});
     await frame.waitForSelector("#mark:enabled");
     assert.ok(await notice.isHidden(),"a late result must not appear in Chat B");
@@ -548,6 +555,41 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await review.focus("#keys");
     await host.keyboard.press(next==="["?"]":"[");
     await review.getByRole("heading",{name:"owner",exact:true}).waitFor();
+    // An already-mounted older panel updates from the real service's installed
+    // component without another host handshake or a second data refresh.
+    const version=html.match(/const panelVersion="([^"]+)"/)[1];
+    const older=html.replaceAll(version,"0.0.1");
+    const live=await openPanel(null,true,older);
+    await live.locator("#files .cell").first().waitFor();
+    await live.selectOption("#theme","slate");
+    await live.selectOption("#mode","Unified");
+    await live.click("#files details[open] summary b");
+    await live.fill("#search","common");
+    await live.click("#files details[open] summary b");
+    await live.click("#summary summary");
+    const initial=loads.length;
+    delayNextLoad=(_,meta)=>{meta.component="<html>partial update</html>";};
+    await live.click("#refresh");
+    await live.getByText(/Incomplete AC update/).waitFor();
+    assert.match(await live.locator("#brand").getAttribute("title"),/Agent Changes 0\.0\.1/);
+    await live.click("#refresh");
+    await live.getByText("Updated AC to "+version,{exact:true}).waitFor();
+    assert.equal(await live.locator("#brand").getAttribute("title"),"Agent Changes "+version+" · Service "+version);
+    assert.equal(await live.locator("#theme").inputValue(),"slate");
+    assert.equal(await live.locator("#mode").inputValue(),"Unified");
+    assert.equal(await live.locator("#search").inputValue(),"common");
+    assert.equal(await live.locator("#files details[open]").count(),0);
+    assert.equal(await live.locator("#summary[open]").count(),1);
+    assert.equal(await live.locator("#progress").innerText(),"1 / 2 reviewed");
+    assert.equal(await host.evaluate(()=>window.connections),1);
+    assert.equal(loads.length,initial+2);
+    assert.deepEqual(await host.evaluate(()=>window.sent),[]);
+    await live.focus("#keys");
+    await host.keyboard.press("b");
+    assert.ok(!await live.locator("#sidebar").isVisible());
+    await live.click("#refresh");
+    await live.getByText(/Up to date locally/).waitFor();
+    assert.equal(await live.locator("#acRoot").count(),1);
     assert.deepEqual(errors,[]);
   } finally {
     input.close();

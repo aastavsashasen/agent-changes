@@ -198,7 +198,7 @@ class Viewer(unittest.TestCase):
                 for line in child.stdout:
                     request = json.loads(line)
                     self.assertIn(request["op"], ("list","refresh","prompt","file","context","preview","mark",
-                                                  "mark-file","unmark-file","compare"))
+                                                  "mark-file","unmark-file","compare","cancel-preview"))
                     self.assertNotIn("thread", request)
                     if not changed and request["op"] == "context" and request["id"] == "C":
                         self.change_other_chat(parallel)

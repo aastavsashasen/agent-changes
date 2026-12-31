@@ -20,10 +20,10 @@ codex plugin add agent-changes@agent-changes-local
 $review = (Resolve-Path ./plugins/agent-changes/main.py).Path
 ```
 
-After installation or an update, finish any running tasks and fully quit
-ChatGPT from the Windows notification area, then relaunch it. Closing the
-window can leave the old plugin catalog running. In a local project chat
-choose **New tab → Agent Changes**. The
+For a first install or a move from a release before 0.10.0, open a fresh
+**New tab → Agent Changes** in a local project chat. If the old service
+is still running, finish active tasks before fully quitting ChatGPT from
+the Windows notification area and reopening it. The
 global entry also supports the desktop link
 `codex://plugins/agent-changes@agent-changes-local/app/agent_changes_home`.
 Before tracking a new project, use the same
@@ -41,6 +41,30 @@ shell, change to the target checkout and choose one mode.
 Run `py -B $review --help` for commands. A review starts when tracked edits
 arrive. Preexisting changes remain unassigned. The chosen mode is saved
 per local checkout and branch. Run enable separately for another branch.
+
+## Update without closing ChatGPT
+
+After updating your trusted local clone, run
+`codex plugin add agent-changes@agent-changes-local` to install that copy.
+Then click **Refresh** in AC. Starting with version 0.10.0, this loads the
+installed panel and review service together. Refresh never pulls from GitHub.
+Hover over **Agent Changes** to check both versions.
+
+If Windows reports `failed to detach plugin cache entry`, leave ChatGPT
+running. From the trusted clone, review the staged changes first, then run
+`py -B tools/update_local.py --check` and `py -B tools/update_local.py`.
+This fallback uses the Git index (the checked-out release plus any staged
+edits). It verifies the installed files against local Git history and
+replaces only changed files, with the version last. It refuses changed
+hooks, launch settings, package registration or added and removed files.
+Click **Refresh** once the update finishes.
+
+AC keeps your selected chat, filters, open files, theme and reading position
+where the changed files still allow it. Other agents keep working. If AC is
+reviewing a commit, click **Refresh** again after it finishes. Close any
+pending commit preview first. If an installation is incomplete, finish the
+install and retry. A change to how ChatGPT launches or registers the plugin
+may still require a new desktop session.
 
 ## Review one chat
 
@@ -74,7 +98,7 @@ per local checkout and branch. Run enable separately for another branch.
    Every new panel starts in **Original**. You can switch themes while reviewing.
    If the toolbar reports an older process, context is fixed at four lines.
    Use **Open file** for the current working copy until active tasks finish.
-   Then quit ChatGPT from the tray and reopen it to load the new process.
+   See [update instructions](#update-without-closing-chatgpt) for older installations.
 4. Choose **Mark reviewed** on a file or press **V** to save your place.
    A check in the explorer shows what you have read. A further edit brings
    the file back into **Since my last review**. Click **Reviewed** to undo.

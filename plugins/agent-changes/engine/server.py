@@ -65,7 +65,7 @@ class Workspace:
                 if current["staged"]:
                     suffix, _ = packet((self.repo.output / (digest + ".patch")).read_bytes())
                 return dict(model=MODEL, effort=EFFORT, prompt=instruction(current["shared"]) + suffix)
-            if op in ("preview", "confirm", "job"):
+            if op in ("preview", "cancel-preview", "confirm", "job"):
                 result = self.agent.request(request)
                 if op == "job" and result["status"] != "running":
                     self.next = 0

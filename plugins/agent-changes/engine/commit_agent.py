@@ -115,6 +115,9 @@ class CommitAgent:
         with self.lock:
             if op == "job":
                 return self.jobs[request["job"]]
+            if op == "cancel-preview":
+                self.pending.pop(request["token"], None)
+                return {}
             chat, digest = request["id"], request["revision"]
             if op == "preview":
                 with transaction(self.repo) as state:

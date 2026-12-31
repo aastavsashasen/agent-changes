@@ -10,7 +10,18 @@ The app advertises `open_agent_changes` as a conversation tab and
 `agent_changes_home` as a global sidebar app. Both accept empty arguments.
 Only local project chats can discover these local tools. A fresh CLI listing
 does not show which servers an already running ChatGPT desktop process loaded.
-After changing the installed package, fully quit and relaunch the desktop app.
+For compatible updates starting with 0.10.0, install the new package, then
+press **Refresh** in the open panel. Only that click requests a version
+change. It reads the local installation and never downloads code. If a
+commit or its confirmation is pending, finish or cancel it before retrying.
+
+When preparing an update, change the version in `plugin.json`, the panel
+title and the `panelVersion` constant together. The isolated service checks
+the installation, imports the new engine and verifies it can serve the
+requested checkout before switching. The panel replaces its own controls
+and listeners in the same frame. Other tabs keep their UI until refreshed.
+Changes to the launcher, tool registration or the update protocol itself
+may still require a fresh desktop session.
 
 Keep the advertised panel address stable across releases. Older tabs and
 cached tool descriptions can still request review-v5.html or review-v6.html.

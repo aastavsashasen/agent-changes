@@ -1,19 +1,31 @@
 """Local JSON-RPC transport for the ChatGPT conversation panel. No HTTP listener."""
 from __future__ import annotations
 
+import importlib
 import json
 import os
 from pathlib import Path
+import runpy
 import sqlite3
 import sys
+import time
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 # A running service can outlive the installed files and the panel it serves.
-SERVICE_VERSION = json.loads((ROOT / "plugin.json").read_bytes())["version"]
-sys.path.insert(0, str(ROOT / "engine"))
+def installed_version():
+    manifest = json.loads((ROOT / "plugin.json").read_bytes())
+    if manifest["name"] != "agent-changes" or not isinstance(manifest["version"], str):
+        raise ValueError("Invalid Agent Changes installation.")
+    return manifest["version"]
+
+
+SERVICE_VERSION = installed_version()
+ENGINE = str(ROOT / "engine")
+if sys.path[0:1] != [ENGINE]:
+    sys.path.insert(0, ENGINE)
 from desktop import source
-from repository import discover, data_path
+from repository import Repository, discover, data_path
 from server import Workspace
 
 # Keep the advertised address stable across releases. A restored tab can
@@ -33,7 +45,8 @@ TOOLS = [
          description="Private review controls for the local panel only.",
          inputSchema=dict(type="object", required=["op"], additionalProperties=False,
                           properties={k: {"type": "string"} for k in
-                                      ("op", "id", "revision", "project", "path", "scope", "token", "job", "checkout")}
+                                      ("op", "id", "revision", "project", "path", "scope", "token", "job", "checkout",
+                                       "panelVersion")}
                           | {"context": {"type": "integer", "minimum": 0, "maximum": 100},
                              "start": {"type": "integer", "minimum": 1},
                              "count": {"type": "integer", "minimum": 1}}),
@@ -78,9 +91,12 @@ def component():
     html = (folder / "index.html").read_text(encoding="utf8")
     style = (folder / "style.css").read_text(encoding="utf8")
     js = (folder / "app.js").read_text(encoding="utf8")
-    html = html.replace('<link rel="stylesheet" href="/style.css">', "<style>" + style + "</style>")
+    if (f'const panelVersion="{SERVICE_VERSION}";' not in js
+            or f'Agent Changes {SERVICE_VERSION}"' not in html or 'id="acRoot"' not in html):
+        raise ValueError("Incomplete Agent Changes installation.")
+    html = html.replace('<link rel="stylesheet" href="/style.css">', '<style id="acStyle">' + style + "</style>")
     return html.replace('<script defer src="/app.js"></script>', "").replace(
-        "</body>", "<script>" + js + "</script></body>")
+        "</body>", '<script id="acScript">' + js + "</script></body>")
 
 
 def choices():
@@ -100,6 +116,35 @@ def choices():
 class Panel:
     def __init__(self):
         self.workspaces = {}
+        # Keep the service and UI from the same installation until a manual refresh.
+        self.version = SERVICE_VERSION
+        self.html = component()
+
+    def reviewing(self):
+        for root in self.workspaces.values():
+            for workspace in (root, *root.children.values()):
+                agent = workspace.agent
+                with agent.lock:
+                    if (any(j["status"] == "running" for j in agent.jobs.values()) or
+                            any(p[0] > time.monotonic() for p in agent.pending.values())):
+                        return True
+        return False
+
+    def inherit(self, previous):
+        # Keep other open tabs' snapshots and any final job responses they have
+        # yet to collect. Never transfer an approval token or running thread.
+        def restore(old):
+            repo = Repository(old.repo.root)
+            if repo.branch != old.repo.branch or repo.output != old.repo.output:
+                raise ValueError("The checkout changed during the update.")
+            current = Workspace(repo, old.home)
+            current.child = getattr(old, "child", False)
+            current.cache = old.cache
+            current.state = getattr(old, "state", None)
+            current.agent.jobs = old.agent.jobs.copy()
+            current.children = {key: restore(child) for key, child in old.children.items()}
+            return current
+        self.workspaces = {key: restore(root) for key, root in previous.workspaces.items()}
 
     def action(self, request):
         if request["op"] == "projects":
@@ -108,7 +153,7 @@ class Panel:
                 default = discover(Path.cwd()).output.name
             except (OSError, ValueError):
                 default = ""
-            return dict(choices={k: p.name for k, p in options.items()},
+            return dict(choices={k: p.name for k, p in options.items()}, refreshUpdates=True,
                         default=default if default in options else "",
                         focus=os.environ.get("CODEX_THREAD_ID", ""))
         key = request["checkout"]
@@ -134,7 +179,7 @@ class Panel:
         if method == "resources/templates/list":
             return {"resourceTemplates": []}
         if method == "resources/read" and params.get("uri") in PANEL_URIS:
-            return dict(contents=[dict(RESOURCE, uri=params["uri"], text=component())])
+            return dict(contents=[dict(RESOURCE, uri=params["uri"], text=self.html)])
         if method == "tools/call":
             if params["name"] in ("open_agent_changes", "open_review_link", "agent_changes_home"):
                 focus = params.get("arguments", {})
@@ -147,14 +192,73 @@ class Panel:
                     result = self.action(params["arguments"])
                     if params["arguments"]["op"] in ("list", "refresh"):
                         result = dict(result, serviceVersion=SERVICE_VERSION)
-                    return dict(content=[], _meta={"review": result})
+                    meta = {"review": result}
+                    args = params["arguments"]
+                    if args["op"] == "refresh" and args.get("panelVersion") not in (None, self.version):
+                        # Only the installed component, never a file supplied by a checkout.
+                        meta["component"] = self.html
+                    return dict(content=[], _meta=meta)
                 except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
                     return dict(isError=True, content=[dict(type="text", text=str(error))])
         raise LookupError("Unsupported MCP method or resource")
 
 
+class Runtime:
+    """Keep the host connection open while switching the local implementation."""
+
+    def __init__(self):
+        self.panel = Panel()
+
+    def call(self, method, params):
+        args = params.get("arguments", {}) if method == "tools/call" else {}
+        if not (params.get("name") == "review_action" and args.get("op") == "refresh"
+                and args.get("panelVersion")):
+            return self.panel.call(method, params)
+        try:
+            version = installed_version()
+            if version == self.panel.version:
+                return self.panel.call(method, params)
+            if self.panel.reviewing():
+                message = "AC update waiting. Refresh after the commit review or preview finishes."
+            else:
+                return self.upgrade(version, params)
+        except Exception:
+            message = "Could not load the installed update. Kept AC " + self.panel.version + ". Retry Refresh."
+        response = self.panel.call(method, params)
+        response.setdefault("_meta", {})["updateNotice"] = message
+        return response
+
+    def upgrade(self, version, params):
+        # This isolated stdio process serializes requests. No commit worker is
+        # active. Re-import only AC engine modules, leaving the old objects
+        # untouched until the candidate can serve this checkout.
+        def modules():
+            return {name: module for name, module in list(sys.modules.items())
+                    if os.path.dirname(getattr(module, "__file__", None) or "") == ENGINE}
+
+        previous = modules()
+        for name in previous:
+            del sys.modules[name]
+        try:
+            importlib.invalidate_caches()
+            candidate = runpy.run_path(str(ROOT / "panel.py"))["Panel"]()
+            if candidate.version != version:
+                raise ValueError("Installation changed during refresh.")
+            candidate.inherit(self.panel)
+            result = candidate.call("tools/call", params)
+            if result.get("isError") or installed_version() != version:
+                raise ValueError("New service could not refresh.")
+        except BaseException:
+            for name in modules():
+                del sys.modules[name]
+            sys.modules.update(previous)
+            raise
+        self.panel = candidate
+        return result
+
+
 def main():
-    panel = Panel()
+    panel = Runtime()
     for line in sys.stdin.buffer:
         request = {}
         try:

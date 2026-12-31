@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "engine")]
 from changes import Conflict, edits_for, view
 from commit_agent import review_patch, packet
 from desktop import dispatch
-from panel import Panel, URI, component
+from panel import Panel, Runtime, URI, component
 from recovery import recover
 from repository import Repository
 from review import parser
@@ -185,6 +186,75 @@ class Desktop(unittest.TestCase):
         for uri in (URI + "?other", URI + "/../secret", "ui://other/review-v7.html", ""):
             with self.assertRaises(LookupError):
                 panel.call("resources/read", {"uri": uri})
+
+    def test_refresh_defers_upgrade_for_commit_and_preview_in_linked_checkout(self):
+        runtime = Runtime()
+        runtime.panel.workspaces["root"] = self.workspace
+        other = Workspace(self.repo, None)
+        self.workspace.children["linked"] = other
+        request = dict(name="review_action", arguments=dict(
+            checkout="root", op="refresh", panelVersion=runtime.panel.version))
+        with patch("panel.installed_version", return_value="next"), patch.object(runtime, "upgrade") as upgrade:
+            other.agent.jobs["job"] = dict(status="running")
+            response = runtime.call("tools/call", request)["_meta"]
+            self.assertIn("updateNotice", response)
+            self.assertNotIn("component", response)
+            other.agent.jobs["job"] = dict(status="done", commit="saved")
+            other.agent.pending["preview"] = (time.monotonic()+180, "A")
+            self.assertIn("updateNotice", runtime.call("tools/call", request)["_meta"])
+            upgrade.assert_not_called()
+            other.action(dict(op="cancel-preview", token="preview"))
+            self.assertFalse(other.agent.pending)
+            runtime.call("tools/call", request)
+            upgrade.assert_called_once()
+            self.assertEqual(other.agent.jobs["job"]["commit"], "saved")
+
+    def test_manual_refresh_replaces_installed_runtime_and_recovers_after_failed_install(self):
+        # Exercise the same isolated launcher as the desktop, retaining its pipes.
+        install = self.root / "installed"
+        shutil.copytree(ROOT, install, ignore=shutil.ignore_patterns("__pycache__", "output"))
+        command = json.loads((install / ".mcp.json").read_bytes())["mcpServers"]["agent-changes"]
+        manifest = json.loads((install / "plugin.json").read_bytes())
+        old = manifest["version"]
+        current = "88.1.0"
+        with subprocess.Popen([sys.executable, *command["args"]], cwd=self.repo.root,
+                              env=dict(os.environ, PLUGIN_ROOT=str(install)),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            def call(method, **params):
+                process.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode()+b"\n")
+                process.stdin.flush()
+                return json.loads(process.stdout.readline())["result"]
+
+            def refresh(**kwargs):
+                return call("tools/call", name="review_action",
+                            arguments=dict(checkout=self.repo.output.name, op="refresh", **kwargs))["_meta"]
+
+            try:
+                self.assertEqual(call("initialize")["serverInfo"]["version"], old)
+                self.assertEqual(refresh(panelVersion=old)["review"]["serviceVersion"], old)
+                (install / "plugin.json").write_text(json.dumps(dict(manifest, version=current)))
+                for name in ("reviewer/app.js", "reviewer/index.html"):
+                    path = install / name
+                    path.write_text(path.read_text(encoding="utf8").replace(old, current), encoding="utf8")
+                engine = install / "engine/server.py"
+                updated = engine.read_text(encoding="utf8").replace('else "Hooks"', 'else "Updated hooks"')
+                engine.write_text("raise ImportError('incomplete update')", encoding="utf8")
+                failed = refresh(panelVersion=old)
+                self.assertIn("updateNotice", failed)
+                self.assertEqual(failed["review"]["serviceVersion"], old)
+                self.assertNotIn("component", failed)
+                engine.write_text(updated, encoding="utf8")
+                self.assertEqual(refresh()["review"]["mode"], "Hooks")
+                result = refresh(panelVersion=old)
+                self.assertEqual(result["review"]["mode"], "Updated hooks")
+                self.assertEqual(result["review"]["serviceVersion"], current)
+                self.assertIn("Agent Changes "+current, result["component"])
+                self.assertEqual(call("resources/read", uri=URI)["contents"][0]["text"], result["component"])
+                self.assertNotIn("component", refresh(panelVersion=current))
+                self.assertEqual(process.poll(), None)
+            finally:
+                process.stdin.close()
+                process.wait(timeout=10)
 
     def test_obsolete_navigation_actions_are_unavailable(self):
         self.workspace.action(dict(op="list"))

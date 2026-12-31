@@ -1,6 +1,12 @@
+(function mount(resume) {
 "use strict";
-const panelVersion="0.9.2";
-const $ = id => document.getElementById(id);
+const panelVersion="0.10.0";
+const root=document.getElementById("acRoot");
+const $ = id => root.querySelector("#"+id);
+const lifetime=resume?.lifetime || new AbortController();
+function listen(node,event,handler,options={}) {
+  node.addEventListener(event,handler,{...options,signal:lifetime.signal});
+}
 const element = (tag, text = "", css = "") => {
   const e = document.createElement(tag);
   e.className = css;
@@ -17,7 +23,8 @@ let checkout, peerOrigin;
 let canOpenFile=false;
 let panelTarget, enabledProjects;
 const requests = new Map();
-let serial = 0;
+let serial = resume?.serial || 0;
+let refreshUpdates=false;
 const scopes = ["base","reviewed","last"];
 let active, scope = "base", busy = false, generation = 0, pending = null;
 let projects = {}, chats = [], project = "", running = false, loading = false;
@@ -56,7 +63,7 @@ function rpc(method,params) {
     parent.postMessage({jsonrpc:"2.0",id,method,params},peerOrigin || "*");
   });
 }
-window.addEventListener("message",e=>{
+listen(window,"message",e=>{
   if(e.source!==parent || (peerOrigin && peerOrigin!==e.origin)) return;
   const data=e.data, waiter=requests.get(data?.id);
   const incoming=data?.method==="ui/notifications/tool-input"?data.params?.arguments:
@@ -76,11 +83,11 @@ window.addEventListener("message",e=>{
   if(data.error) waiter.reject(Error(data.error.message));
   else waiter.resolve(data.result);
 });
-async function api(op, params = {}) {
+async function api(op, params = {}, includeMeta=false) {
   const response = await rpc("tools/call",{name:"review_action",arguments:{op,checkout,...params}});
   if(response.isError || response._meta?.review === undefined)
     throw Error(response.content?.[0]?.text || "The desktop host did not return review data.");
-  return response._meta.review;
+  return includeMeta ? response._meta : response._meta.review;
 }
 const ref = () => ({id:active.id, revision:active.revision, scope, project});
 function totals(files) {
@@ -224,7 +231,7 @@ function gapBar(model,gap) {
   return bar;
 }
 const closestCell=node=>(node?.nodeType===1 ? node : node?.parentElement)?.closest(".cell[data-line]");
-document.addEventListener("selectionchange",()=>{
+listen(document,"selectionchange",()=>{
   const sel=window.getSelection(), btn=$("range");
   btn.hidden=true;
   if(!sel || sel.isCollapsed || !sel.rangeCount) return;
@@ -450,19 +457,19 @@ for(const button of $("diffBar").querySelectorAll(".settingHelp")) {
   };
   tip.onmouseenter=()=>clearTimeout(settingTimer);
 }
-document.addEventListener("keydown",e=>{
+listen(document,"keydown",e=>{
   if(e.key==="Escape") {closeHelp();hideSettingTip();}
 });
-document.addEventListener("pointerdown",e=>{
+listen(document,"pointerdown",e=>{
   if(!e.target.closest(".commitGroup")) closeHelp();
   if(!e.target.closest(".settingHelp, .setting [role=tooltip]")) hideSettingTip();
 });
 // Panel-local reading positions. Titles and paths can repeat across chats
 // and linked repositories, so key by the two stable IDs.
-const positions=new Map();
+const positions=resume?.positions || new Map();
 let restoring=0;
 for(const event of ["wheel","pointerdown","touchstart","keydown"]) {
-  window.addEventListener(event,()=>{restoring=0;},{capture:true,passive:true});
+  listen(window,event,()=>{restoring=0;},{capture:true,passive:true});
 }
 function rememberPosition() {
   if(!active || active.committed || restoring) return;
@@ -818,20 +825,65 @@ function indexReviews(next) {
   }
   chats=Array.from(ids.values()).sort((a,b)=>Math.max(...b.items.map(t=>t.updated))-Math.max(...a.items.map(t=>t.updated)));
 }
+// Only an explicit Refresh can request the installed component from AC.
+// It travels separately from repository data. Keep the host frame, connection
+// and reading positions, and retire the old listeners only after a good mount.
+function installPanel(component,snapshot,target) {
+  const page=new DOMParser().parseFromString(component,"text/html");
+  const nextRoot=page.getElementById("acRoot"), style=page.getElementById("acStyle");
+  const source=page.getElementById("acScript"), oldStyle=document.getElementById("acStyle");
+  if(!nextRoot || !style || !source || !oldStyle || !nextRoot.querySelector("#refresh"))
+    throw Error("Incomplete AC update. Try Refresh again.");
+  const script=document.createElement("script");
+  const handoff={snapshot,target,positions,chats,serial,checkout,peerOrigin,canOpenFile,
+    theme:$("theme").value,mode:layout.value,sidebar:!$("layout").classList.contains("collapsed"),
+    context:$("context").value,step:$("step").value,lifetime:new AbortController()};
+  script.handoff=handoff;
+  script.textContent=source.textContent;
+  const oldScript=document.getElementById("acScript");
+  if(oldScript?.nonce) script.nonce=oldScript.nonce;
+  if(oldStyle.nonce) style.nonce=oldStyle.nonce;
+  try {
+    root.replaceWith(nextRoot);
+    oldStyle.replaceWith(style);
+    document.body.append(script);
+    if(!handoff.ready) throw Error("This host could not apply the update. Reopen just the AC tab.");
+  } catch(error) {
+    handoff.lifetime.abort();
+    nextRoot.replaceWith(root);
+    style.replaceWith(oldStyle);
+    script.remove();
+    applyTheme(handoff.theme);
+    throw error;
+  } finally {
+    delete script.handoff;
+  }
+  oldScript?.remove();
+  script.id="acScript";
+  lifetime.abort();
+  for(const timer of [tipTimer,settingTimer,guideTimer,toastTimer]) clearTimeout(timer);
+  for(const request of requests.values()) clearTimeout(request.timer);
+  requests.clear();
+}
+
 // Load a fresh snapshot only on open, sidebar selection or explicit Refresh.
 // A slow response from an earlier click must never undo the latest selection.
 let refreshId=0;
-async function refresh(target=active?.id) {
+async function refresh(target=active?.id,manual=false,snapshot=null) {
   if(busy || pending || !checkout) return;
   const serial=++refreshId;
   loading=true;
   enableButtons();
   $("live").textContent="Loading…";
   try {
-    const next=await api("refresh");
+    const check=manual && refreshUpdates && !running;
+    const result=snapshot ? {review:snapshot} : await api("refresh",check?{panelVersion}:{},true);
     if(serial!==refreshId) return;
+    const next=result.review;
     const previous=active, oldScope=scope, hadReviewControls=!!reviewable();
     rememberPosition();
+    if(check && result.component && next.serviceVersion!==panelVersion)
+      return installPanel(result.component,next,target);
     indexReviews(next);
     const match=chats.find(t=>t.id===target);
     const id=match?.id || chats[0]?.id;
@@ -851,11 +903,15 @@ async function refresh(target=active?.id) {
       Array.from($("files").querySelectorAll("details[open]")).every(e=>loaded.get(e.lastElementChild)?.parts);
     if(keepFiles) render(true);
     else resumeReview();
+    if(result.updateNotice) note(result.updateNotice);
+    else if(manual && !refreshUpdates) toast("This service predates in-panel updates. Reopen AC after the service restarts.");
+    else if(manual && !check) toast("Refresh again after the commit review to check for updates.");
+    else if(manual) toast("AC "+panelVersion+" · Up to date locally");
   } catch(e) {
     if(serial!==refreshId) return;
     note(e.message);$("live").textContent="Refresh failed";
   } finally {
-    if(serial===refreshId) {loading=false;enableButtons();}
+    if(serial===refreshId && !lifetime.signal.aborted) {loading=false;enableButtons();}
   }
 }
 $("mark").onclick=async()=>{
@@ -893,7 +949,13 @@ $("commit").onclick=async()=>{
   finally {busy=false;enableButtons();}
 };
 $("cancel").onclick=()=>$("confirm").close();
-$("confirm").onclose=()=>{pending=null;};
+$("confirm").onclose=()=>{
+  const discarded=pending;
+  pending=null;
+  // Approval takes the token before closing. A cancelled preview should not
+  // delay updates in other tabs until its three-minute timeout.
+  if(discarded && refreshUpdates) api("cancel-preview",discarded).catch(()=>{});
+};
 $("approve").onclick=async e=>{
   if(!pending || !e.isTrusted || running) return;
   const request=pending;
@@ -926,7 +988,7 @@ $("approve").onclick=async e=>{
   } catch(e){commitNote(request,"Check Git status before retrying. "+e.message);}
   finally {running=false;enableButtons();}
 };
-$("refresh").onclick=()=>refresh();
+$("refresh").onclick=()=>refresh(active?.id,true);
 $("jumpChat").onchange=e=>{
   const id=e.target.value;
   e.target.selectedIndex=0;
@@ -940,9 +1002,11 @@ $("expand").onclick=()=>{
 for (const b of $("scopes").children) b.onclick=()=>{scope=b.dataset.key;render();};
 $("history").onchange=e=>{scope=e.target.value || "base";render();};
 $("search").oninput=()=>files().catch(e=>note(e.message));
-new ResizeObserver(([entry])=>{
+const barObserver=new ResizeObserver(([entry])=>{
   document.documentElement.style.setProperty("--bar-height",entry.target.offsetHeight+"px");
-}).observe($("diffBar"));
+});
+barObserver.observe($("diffBar"));
+lifetime.signal.addEventListener("abort",()=>barObserver.disconnect(),{once:true});
 for(const id of ["context","step"]) {
   const pref=saved(id);
   if(Array.from($(id).options).some(o=>o.value===pref)) $(id).value=pref;
@@ -991,6 +1055,7 @@ async function start(){
   canOpenFile=!!host?.hostCapabilities?.experimental?.["openai/files"];
   parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},peerOrigin || "*");
   const config=await api("projects");
+  refreshUpdates=!!config.refreshUpdates;
   enabledProjects=config.choices;
   const initial=Object.hasOwn(config.choices,panelTarget?.checkout)?panelTarget.checkout:config.default;
   if(initial) openProject(initial,panelTarget?.chat || config.focus);
@@ -1026,7 +1091,7 @@ keyButton.onclick=()=>showKeys(!pinned,true);
 keyButton.onmouseleave=guide.onmouseleave=leaveKeys;
 guide.onmouseenter=()=>clearTimeout(guideTimer);
 $("hideKeys").onclick=()=>showKeys(false);
-document.addEventListener("pointerdown",e=>{
+listen(document,"pointerdown",e=>{
   if(!guide.contains(e.target) && !keyButton.contains(e.target)) showKeys(false);
 });
 
@@ -1094,7 +1159,7 @@ for(const [key,label] of bindings) {
   item.append(element("kbd",key),element("span",label));
   $("bindings").append(item);
 }
-document.addEventListener("keydown",e=>{
+listen(document,"keydown",e=>{
   if(e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || $("confirm").open) return;
   if(e.key==="Escape") {
     showKeys(false);
@@ -1109,4 +1174,18 @@ document.addEventListener("keydown",e=>{
   if(match[0]!=="?") showKeys(false);
   match[2]();
 });
-start().catch(e=>note(e.message));
+if(resume) {
+  if(resume.snapshot.serviceVersion!==panelVersion) throw Error("AC version mismatch");
+  ({checkout,peerOrigin,canOpenFile,chats}=resume);
+  refreshUpdates=true;
+  applyTheme(resume.theme);
+  sidebar(resume.sidebar);
+  layout.value=resume.mode;
+  $("context").value=resume.context;
+  $("step").value=resume.step;
+  refresh(resume.target,false,resume.snapshot);
+  toast("Updated AC to "+panelVersion);
+  resume.ready=true;
+  resume=null;
+} else start().catch(e=>note(e.message));
+})(document.currentScript?.handoff);
