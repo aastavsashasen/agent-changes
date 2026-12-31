@@ -48,6 +48,23 @@ button.copy{position:relative;display:inline-block;flex:none;border:0;background
 .copy:hover,.leaf:hover .copy,.cell:hover .copy,.copy:focus-visible{opacity:1;color:var(--accent);background:var(--tint)}
 .cell{grid-template-columns:23px 48px minmax(0,1fr);line-height:22px}
 .cell code{font:13px/22px Consolas,monospace}
+/* Keep the red and green backgrounds for the diff. Syntax changes only ink. */
+body{
+  --keyword:#e2b3ff;--type:#71e5d4;--function:#ffe19c;--key:#95d3ff;
+  --string:#acf1af;--number:#ffb999;--comment:#b2bfce;--decorator:#ffb2d7
+}
+body[data-ac-theme=light]{
+  --keyword:#7624a5;--type:#006459;--function:#824500;--key:#164fa9;
+  --string:#17682f;--number:#a73609;--comment:#526273;--decorator:#a01d60
+}
+.tok-keyword{color:var(--keyword)}
+.tok-type{color:var(--type);font-weight:600}
+.tok-function{color:var(--function);font-weight:600}
+.tok-key,.tok-builtin{color:var(--key)}
+.tok-string{color:var(--string)}
+.tok-number{color:var(--number)}
+.tok-comment{color:var(--comment);font-style:italic}
+.tok-decorator{color:var(--decorator)}
 .cell .copy{opacity:.45}
 .cell:hover{box-shadow:inset 2px 0 0 var(--accent)}
 #range,#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 14px;z-index:6;border:0;border-radius:9px;box-shadow:0 3px 16px #0003;max-width:94vw;overflow-wrap:anywhere}
@@ -73,7 +90,13 @@ dialog::backdrop{background:#060b157d}dialog .tools{justify-content:end}
 #prompt{background:var(--soft);margin:0;padding:10px;max-height:min(43vh,380px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:12px/1.6 Consolas,monospace;border-radius:7px}
 @media(max-width:900px){#tip{position:fixed;top:8vh;right:4vw;width:92vw}}
 
-html{--bar-height:49px;scroll-padding-top:var(--bar-height)}
+html{--bar-height:49px;--scale:1;scroll-padding-top:var(--bar-height)}
+#acRoot{container-type:inline-size}
+#zoom{display:flex;align-items:stretch;margin-left:auto}
+#zoom button{padding:2px 7px;font:600 16px/1.5 system-ui;border-radius:0}
+#zoom #zoomOut{border-radius:7px 0 0 7px}
+#zoom #zoomIn{border-radius:0 7px 7px 0}
+#zoom #zoomReset{border-inline:0;width:52px;padding-inline:2px;font:600 12px system-ui;font-variant-numeric:tabular-nums}
 #diffBar{
   position:sticky;top:0;z-index:5;display:flex;align-items:center;flex-wrap:wrap;
   padding:8px clamp(12px,2vw,22px);gap:6px 20px;background:var(--soft);
@@ -83,7 +106,7 @@ html{--bar-height:49px;scroll-padding-top:var(--bar-height)}
 .settingHelp{width:18px;height:18px;border-radius:50%;padding:0;line-height:16px;font-size:12px;font-weight:650}
 .settingHelp:hover,.settingHelp:focus-visible{color:var(--accent);background:var(--tint)}
 .setting [role=tooltip]{
-  position:absolute;top:calc(100% + 6px);left:0;z-index:1;width:min(240px,calc(100vw - 32px));
+  position:absolute;top:calc(100% + 6px);left:0;z-index:1;width:min(240px,calc(100cqw - 32px));
   padding:9px 12px;color:var(--ink);background:var(--bg);border:1px solid var(--line);
   border-radius:9px;box-shadow:0 5px 18px #0003;font-weight:400;line-height:1.5
 }
@@ -103,8 +126,8 @@ html{--bar-height:49px;scroll-padding-top:var(--bar-height)}
 #keys span{font-size:12px}
 #keys[aria-expanded=true],.fileReview[aria-pressed=true]{background:var(--tint);border-color:var(--accent);color:var(--accent)}
 #shortcuts{
-  position:fixed;z-index:20;right:clamp(10px,3vw,36px);top:clamp(12px,8vh,75px);
-  width:min(600px,94vw);max-height:80vh;overflow:auto;background:var(--bg);
+  position:fixed;z-index:20;right:clamp(8px,3cqw,36px);top:clamp(12px,8vh,75px);
+  width:min(600px,calc(100cqw - 24px));max-height:calc(80vh / var(--scale));overflow:auto;background:var(--bg);
   border:1px solid var(--line);border-radius:14px;box-shadow:0 20px 70px #0006;padding:20px
 }
 .legendTitle{display:flex;align-items:center;justify-content:space-between;font-size:19px}
@@ -145,7 +168,7 @@ kbd{font:600 14px monospace;min-width:32px;text-align:center;padding:5px;backgro
 .gap span{margin-right:8px}
 .gap button{padding:3px 9px;font-size:12px;color:var(--accent);background:var(--bg);border-radius:6px}
 .gap button:hover{background:var(--tint)}
-@media(min-width:901px){aside{top:var(--bar-height);max-height:calc(100vh - var(--bar-height))}}
+@media(min-width:901px){aside{top:var(--bar-height);max-height:calc(100vh / var(--scale) - var(--bar-height))}}
 @media(max-width:540px){
   #diffBar{gap:4px 12px;padding:6px 12px}
   #diffBar .setting{flex:1;min-width:0;display:grid;grid-template-columns:auto 1fr;gap:2px 4px;font-size:11px}
@@ -153,4 +176,18 @@ kbd{font:600 14px monospace;min-width:32px;text-align:center;padding:5px;backgro
   #files .gap{gap:4px;padding:5px 3px}
   .gap span{margin-right:2px}
   .gap button{padding:3px 6px}
+}
+@container (max-width:650px){
+  #diffBar,#diffBar:has(#jumpChat:not([hidden])){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px 8px;padding:6px 10px}
+  #diffBar #jumpChat{grid-area:2/1/3/2;width:100%;align-self:center}
+  /* Anchor help below both rows so a tooltip never covers the zoom buttons. */
+  #diffBar .setting{position:static;display:grid;grid-template-columns:auto 1fr;gap:2px 4px;font-size:11px}
+  #diffBar #viewTip{left:10px}
+  #diffBar #stepTip{right:10px}
+  #diffBar select{grid-column:1/-1;width:100%}
+  #zoom{grid-area:2/2/3/4}
+  #compat{grid-column:1/-1}
+  #bindings{grid-template-columns:1fr}
+  #tip{position:fixed;top:6vh;right:4cqw;width:92cqw;max-height:calc(85vh / var(--scale));overflow:auto}
+  #range,#toast,dialog{max-width:94cqw}
 }

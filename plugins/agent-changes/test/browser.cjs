@@ -15,9 +15,10 @@ const read = async()=>JSON.parse((await lines.next()).value);
     const errors=[];
     host.on("pageerror",err=>errors.push(err.message));
     host.on("request",r=>errors.push("Unexpected network request "+r.url()));
-    let legacy=false,delayNextLoad,controls=false,jobResult;
+    let legacy=false,delayNextLoad,controls=false,colors=false,textOnly=false,jobResult;
     const loads=[];
     await host.exposeFunction("action", async args=>{
+      if(colors && args.op==="projects") return {_meta:{review:{default:"colors",choices:{colors:"project"},focus:"demo",refreshUpdates:!textOnly}}};
       if(controls && args.op==="projects") return {_meta:{review:{default:"controls",choices:{controls:"project"},focus:"owner",refreshUpdates:true}}};
       if(args.op==="projects") return {_meta:{review:{
         default:"test",choices:{test:"project"},focus:"11111111-1111-1111-1111-111111111111",refreshUpdates:true
@@ -30,6 +31,13 @@ const read = async()=>JSON.parse((await lines.next()).value);
       if(legacy) assert.notEqual(args.op,"context");
       process.stdout.write(JSON.stringify(args)+"\n");
       const result=await read();
+      // Old services can serve the updated panel files with pre-update responses.
+      if(textOnly) {
+        assert.ok(!args.panelVersion);
+        if(args.op==="refresh") delete result._meta.review.serviceVersion;
+        if(args.op==="file") delete result._meta.review.colors;
+        if(args.op==="context") assert.ok(Array.isArray(result._meta.review));
+      }
       if(args.op==="refresh" && delayNextLoad) {
         const delay=delayNextLoad;
         delayNextLoad=null;
@@ -131,7 +139,8 @@ const read = async()=>JSON.parse((await lines.next()).value);
         assert.equal(await panel.locator('#diffBar [role=tooltip]:visible').count(),1);
         assert.ok(await tip.evaluate(e=>{
           const box=e.getBoundingClientRect();
-          return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight;
+          const zoom=document.getElementById("zoom").getBoundingClientRect();
+          return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight && box.top>=zoom.bottom;
         }));
       }
       await host.keyboard.press("Escape");
@@ -310,6 +319,25 @@ const read = async()=>JSON.parse((await lines.next()).value);
     const at=async n=>line(n).evaluate(cell=>cell.getBoundingClientRect().top);
     const center=async n=>line(n).evaluate(cell=>cell.scrollIntoView({block:"center"}));
     await center(380);
+    const firstVisible=()=>page.evaluate(()=>{
+      const header=document.querySelector("#files details[open] summary").getBoundingClientRect().bottom;
+      return Array.from(document.querySelectorAll('.cell[data-side="new"]'))
+        .find(cell=>cell.getBoundingClientRect().bottom>header+1)?.dataset.line;
+    });
+    const anchor=await firstVisible();
+    assert.ok(Number(anchor)>300);
+    // Locator.click scrolls even a pinned button out from under the page's
+    // scroll padding. Click the visible button without moving the viewport.
+    const clickPinned=async id=>{
+      const box=await page.locator(id).boundingBox();
+      await host.mouse.click(box.x+box.width/2,box.y+box.height/2);
+    };
+    await clickPinned("#zoomIn");
+    assert.equal(await page.locator("#zoomReset").innerText(),"100%");
+    assert.ok(Math.abs(await firstVisible()-anchor)<=1,"Zoom keeps the first visible line under the toolbar");
+    await clickPinned("#zoomOut");
+    assert.equal(await page.locator("#zoomReset").innerText(),"90%");
+    assert.ok(Math.abs(await firstVisible()-anchor)<=1);
     const cY=await page.evaluate(()=>scrollY);
     await jump("Chat B",bId);
     await page.fill("#search",".py");
@@ -561,6 +589,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
     const older=html.replaceAll(version,"0.0.1");
     const live=await openPanel(null,true,older);
     await live.locator("#files .cell").first().waitFor();
+    await live.click("#zoomOut");
     await live.selectOption("#theme","slate");
     await live.selectOption("#mode","Unified");
     await live.click("#files details[open] summary b");
@@ -576,6 +605,7 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await live.getByText("Updated AC to "+version,{exact:true}).waitFor();
     assert.equal(await live.locator("#brand").getAttribute("title"),"Agent Changes "+version+" · Service "+version);
     assert.equal(await live.locator("#theme").inputValue(),"slate");
+    assert.equal(await live.locator("#zoomReset").innerText(),"80%");
     assert.equal(await live.locator("#mode").inputValue(),"Unified");
     assert.equal(await live.locator("#search").inputValue(),"common");
     assert.equal(await live.locator("#files details[open]").count(),0);
@@ -590,6 +620,80 @@ const read = async()=>JSON.parse((await lines.next()).value);
     await live.click("#refresh");
     await live.getByText(/Up to date locally/).waitFor();
     assert.equal(await live.locator("#acRoot").count(),1);
+    // Give the offline srcdoc panel a persistent store, as in a desktop tab.
+    await host.addInitScript(()=>{
+      Object.defineProperty(window,"localStorage",{value:{
+        getItem:key=>parent.settings?.[key] ?? null,
+        setItem:(key,val)=>{(parent.settings??={})[key]=String(val);}
+      }});
+    });
+    colors=true;
+    async function checkColors() {
+      const sample=await openPanel(null);
+      await sample.click('[data-key="last"]');
+      await sample.selectOption("#context","1");
+      await sample.selectOption("#mode","Split");
+      const py=sample.locator('#files details[data-path="app.py"]');
+      await py.locator(".gap").filter({hasText:"13 hidden lines"}).waitFor();
+      const added=py.locator('.added[data-line="19"] code');
+      assert.equal(await added.textContent(),'        return render("🐱<img src=x>", 42)  # example');
+      assert.equal(await py.locator("img").count(),0);
+      if(textOnly) assert.match(await sample.locator("#brand").getAttribute("title"),/Service version unknown/);
+      assert.equal(await py.locator(".removed .tok-type").innerText(),"Old");
+      assert.equal(await py.locator(".added .tok-type").innerText(),"Report");
+      assert.equal(await py.locator(".added .tok-decorator").innerText(),"@staticmethod");
+      assert.equal(await added.locator(".tok-function").innerText(),"render");
+      assert.equal(await added.locator(".tok-keyword").innerText(),"return");
+      assert.equal(await added.locator(".tok-number").innerText(),"42");
+      for(const theme of ["classic","light","slate","midnight"]) {
+        await sample.selectOption("#theme",theme);
+        const palette=await added.locator("span").evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).color));
+        assert.equal(new Set(palette).size,5,"keyword, function, string, number and comment in "+theme);
+      }
+      await py.locator(".gap").getByText("Expand all").click();
+      await py.locator('.cell[data-line="8"][data-side="old"] .tok-comment').waitFor();
+      await sample.selectOption("#mode","Unified");
+      await py.locator('.cell[data-line="8"][data-side="new"] .tok-comment').waitFor();
+      await py.evaluate(node=>{
+        const a=node.querySelector(".added .tok-function"), b=node.querySelector(".added .tok-comment");
+        window.getSelection().setBaseAndExtent(a.firstChild,0,b.firstChild,0);
+      });
+      await sample.click("#range");
+      assert.match(await sample.evaluate(()=>navigator.clipboard.readText()),/app\.py:18-19$/);
+      await sample.evaluate(()=>getSelection().removeAllRanges());
+      const yaml=sample.locator('#files details[data-path="config.yaml"]');
+      await yaml.locator("summary b").click();
+      await yaml.locator(".tok-keyword").waitFor();
+      assert.deepEqual(await yaml.locator(".tok-key").allTextContents(),["settings","enabled","limit"]);
+      assert.equal(await yaml.locator(".tok-number").innerText(),"8");
+      return {sample,added};
+    }
+    textOnly=true;
+    await checkColors();
+    textOnly=false;
+    const {sample,added}=await checkColors();
+    const originalNode=await added.elementHandle(), count=loads.length;
+    const height=()=>added.evaluate(e=>e.getBoundingClientRect().height);
+    const initialHeight=await height();
+    assert.equal(await sample.locator("#zoomReset").innerText(),"90%");
+    await sample.click("#zoomOut");
+    assert.ok(await height()<initialHeight);
+    await sample.click("#zoomOut");
+    assert.ok(await sample.locator("#zoomOut").isDisabled());
+    await sample.click("#zoomReset");
+    assert.equal(await sample.locator("#zoomReset").innerText(),"100%");
+    assert.ok(await height()>initialHeight);
+    for(let i=0;i<5;i++) await sample.click("#zoomIn");
+    assert.ok(await sample.locator("#zoomIn").isDisabled());
+    assert.equal(await host.evaluate(()=>getComputedStyle(document.body).zoom),"1");
+    assert.equal(loads.length,count);
+    assert.ok(await originalNode.evaluate(n=>n.isConnected));
+    await host.setViewportSize({width:390,height:820});
+    await settingTips(sample);
+    assert.ok(await sample.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    const reopened=await openPanel(null);
+    assert.equal(await reopened.locator("#zoomReset").innerText(),"150%");
+    await reopened.click("#zoomReset");
     assert.deepEqual(errors,[]);
   } finally {
     input.close();

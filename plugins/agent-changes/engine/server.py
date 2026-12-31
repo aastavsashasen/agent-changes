@@ -8,7 +8,7 @@ import threading
 import time
 
 from changes import Conflict, lines, revision
-from inspection import comparison, display_files, review_paths
+from inspection import comparison, display_files, review_paths, syntax
 from review import catalog, parser, run, summary
 from tracker import transaction, sync
 from desktop import source
@@ -23,7 +23,7 @@ def linked_repo(key, root):
     return repo
 
 
-def groups(pair, context=None):
+def groups(pair, context=None, path=None):
     """Older open tabs expect a bare list. New tabs need the trailing gap too."""
     if context is not None and (type(context) is not int or not 0 <= context <= 100):
         raise Conflict("Choose 0 to 100 lines of context.")
@@ -31,7 +31,15 @@ def groups(pair, context=None):
     matcher = SequenceMatcher(None, a, b)
     hunks = [[[tag, i + 1, a[i:j], k + 1, b[k:l]] for tag, i, j, k, l in group]
              for group in matcher.get_grouped_opcodes(4 if context is None else context)]
-    return hunks if context is None else dict(groups=hunks, total=len(b))
+    if context is None:
+        return hunks
+    result = dict(groups=hunks, total=len(b))
+    if path and hunks:
+        def visible(side):
+            return {op[side]+i for group in hunks for op in group for i in range(len(op[side+1]))}
+        result["colors"] = dict(old=syntax(pair.get("source", path), pair["before"], visible(1)),
+                                new=syntax(path, pair["after"], visible(3)))
+    return result
 
 
 class Workspace:
@@ -116,10 +124,14 @@ class Workspace:
                 if (type(start) is not int or type(count) is not int or
                         start < 1 or count < 1 or start - 1 + count > len(text)):
                     raise Conflict("Invalid line range. Refresh the review.")
-                return text[start - 1:start - 1 + count]
+                chunk = text[start - 1:start - 1 + count]
+                if request.get("panelVersion"):
+                    path = request["path"]
+                    return dict(lines=chunk, colors=syntax(path, files[path]["after"], range(start, start+count)))
+                return chunk
             if "path" not in request:
                 return list(files)
-            return groups(files[request["path"]], request.get("context"))
+            return groups(files[request["path"]], request.get("context"), request["path"])
 
     def mark_file(self, request):
         """Save a per-path comparison point without creating an approval or Git change."""

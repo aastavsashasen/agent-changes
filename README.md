@@ -9,6 +9,10 @@ commit review starts a separate model.
 the native ChatGPT desktop panel. Use a named branch and the Windows Python launcher.
 No files need to be added to the monitored repository.
 
+The panel includes local syntax highlighting for common formats such as
+Python and YAML. For more languages and multiline syntax, optionally install
+Pygments in the plugin's Python environment (`py -m pip install Pygments`).
+
 ## Install from a local clone
 
 Inspect the [plugin](plugins/agent-changes) and its [hooks](plugins/agent-changes/hooks/hooks.json)
@@ -49,6 +53,11 @@ After updating your trusted local clone, run
 Then click **Refresh** in AC. Starting with version 0.10.0, this loads the
 installed panel and review service together. Refresh never pulls from GitHub.
 Hover over **Agent Changes** to check both versions.
+
+If the title says **Service version unknown**, the running service predates
+in-panel updates. Open **New tab → Agent Changes** to load the installed
+panel. Version 0.11.1 and later can color code even when the service only
+sends plain text. Keep the original tab until you finish reviewing it.
 
 If Windows reports `failed to detach plugin cache entry`, leave ChatGPT
 running. From the trusted clone, review the staged changes first, then run
@@ -95,7 +104,16 @@ may still require a new desktop session.
    At the beginning of a file, **↑** reveals the preceding lines. At the
    end, **↓** reveals the following lines, even for a single remaining line.
    **Expand all** reveals just that gap. Changing Context resets the gaps.
+   Use **−** and **+** to resize only Agent Changes in 10% steps from 70%
+   to 150%. The panel starts at 90%. Click the percentage to reset to 100%.
+   AC remembers your choice when the host allows local storage.
    Every new panel starts in **Original**. You can switch themes while reviewing.
+   Both layouts color Python, YAML, JSON, JavaScript, TypeScript, SQL, shell
+   scripts and other common formats. The red and green backgrounds still
+   identify removals and additions. Copying and line references use the
+   original text. Files over 300,000 characters use the panel's simpler
+   line-by-line colors. Unsupported formats and lines over 8,192 characters
+   remain plain text.
    If the toolbar reports an older process, context is fixed at four lines.
    Use **Open file** for the current working copy until active tasks finish.
    See [update instructions](#update-without-closing-chatgpt) for older installations.

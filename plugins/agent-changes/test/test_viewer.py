@@ -1,5 +1,6 @@
 """Native panel protocol, checkout isolation and optional headless UI checks."""
 import json
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "engine")]
 from changes import edits_for
+from inspection import syntax
 from repository import Repository
 from panel import Panel, component
 from server import Workspace, groups
@@ -125,6 +127,32 @@ class Viewer(unittest.TestCase):
                 if tag == "equal":
                     self.assertEqual((old, new), ([], []))
 
+    def test_syntax_plain_text_fallback(self):
+        self.assertFalse(syntax("data.txt", "class Example:"))
+        self.assertFalse(syntax("large.py", "return 0\n" * 35_000))
+        self.assertFalse(syntax("compact.js", "let x=" + "1"*8193))
+        with patch.dict(sys.modules, {"pygments.lexers": None}):
+            self.assertFalse(syntax("missing.py", "class Example:"))
+
+    @unittest.skipUnless(importlib.util.find_spec("pygments"), "Optional syntax colors need Pygments")
+    def test_syntax_offsets_and_visible_lines(self):
+        def tokens(name, text):
+            return [(text[start:end], kind) for start, end, kind in syntax(name, text)[1]]
+        self.assertIn(("return", "keyword"), tokens("main.ts", "function go(){return 1}"))
+        self.assertIn(("42", "number"), tokens("data.json", '{"n":42}'))
+        self.assertIn(("true", "keyword"), tokens("config.YML", "active: true"))
+        self.assertIn(("42", "number"), tokens("config.yaml", "limit: 42"))
+        self.assertIn(("call", "function"), tokens("app.py", 'a="\U0001f431"; call()'))
+        old = '"""doc\r\nold text\r\nlast"""\r\n'
+        new = old.replace("old", "new")
+        result = groups(dict(before=old, after=new), 0, "app.py")
+        self.assertEqual(result["colors"]["old"], {2: [[0, 8, "string"]]})
+        self.assertEqual(result["colors"]["new"], result["colors"]["old"])
+        self.assertEqual(result["groups"], groups(dict(before=old, after=new), 0)["groups"])
+        moved = groups(dict(before="class A:\n", after="key: true\n", source="old.py"), 1, "new.yml")
+        self.assertEqual(moved["colors"]["old"][1][-1][2], "type")
+        self.assertEqual(moved["colors"]["new"][1][0][2], "key")
+
     def test_native_only(self):
         from contextlib import redirect_stderr
         import io
@@ -163,6 +191,20 @@ class Viewer(unittest.TestCase):
         # Service the headless host over stdio using the real app-only action handler.
         panel = Panel()
         panel.workspaces["test"] = self.workspace
+        sample = self.make_repo("colors")
+        gap = "    # reveal this comment\n" * 15
+        before = "class Old:\n" + gap + "    def before(self): pass\n"
+        after = ("class Report:\n" + gap + "    @staticmethod\n    def show():\n"
+                 '        return render("\U0001f431<img src=x>", 42)  # example\n')
+        config = "settings:\n  enabled: true\n  limit: 8\n"
+        with transaction(sample) as state:
+            state["streams"]["demo"] = dict(title="Example", turn="1")
+            (sample.root / "app.py").write_bytes(after.encode())
+            (sample.root / "config.yaml").write_bytes(config.encode())
+            ingest(sample, state, "demo", "1", {"app.py": edits_for(None, before)})
+            ingest(sample, state, "demo", "2", {"app.py": edits_for(before, after),
+                                               "config.yaml": edits_for(None, config)})
+        panel.workspaces["colors"] = Workspace(sample, None)
         controls = self.make_repo("controls")
         original = "first\nmiddle\nlast\n"
         (controls.root / "common.txt").write_text(original)

@@ -6,10 +6,10 @@
   <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
 </head>
 <body data-ac-theme="classic">
-<div id="acRoot" style="display:contents">
+<div id="acRoot">
 <header>
   <button id="toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-  <b id="brand" title="Agent Changes 0.10.0"><i>±</i> Agent Changes</b><span id="repo"></span>
+  <b id="brand" title="Agent Changes 0.11.1"><i>±</i> Agent Changes</b><span id="repo"></span>
   <small id="live" title="Last loaded. Select a chat or press Refresh to see newer edits.">Connecting…</small>
   <select id="theme" aria-label="Theme"><option value="classic">Original</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="slate">Graphite</option></select>
   <button id="refresh" title="Load current changes and the latest installed Agent Changes version">Refresh</button>
@@ -43,6 +43,11 @@
     <select id="step" aria-label="Lines per expansion">
       <option>1</option><option>5</option><option>10</option><option selected>20</option><option>30</option><option>50</option><option>100</option>
     </select>
+  </div>
+  <div id="zoom" role="group" aria-label="Agent Changes zoom">
+    <button id="zoomOut" aria-label="Zoom out in Agent Changes" title="Zoom out in Agent Changes">−</button>
+    <button id="zoomReset" title="Reset Agent Changes to 100%" aria-live="polite">90%</button>
+    <button id="zoomIn" aria-label="Zoom in (Agent Changes only)" title="Zoom in (Agent Changes only)">+</button>
   </div>
   <small id="compat" role="status" hidden>Older plugin process · Restart ChatGPT after active tasks finish to expand lines.</small>
 </div>

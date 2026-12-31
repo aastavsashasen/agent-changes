@@ -1,11 +1,88 @@
 """Read-only review projections. Git proposals always keep both paths of a move."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from difflib import SequenceMatcher
+from itertools import accumulate
 from pathlib import PurePosixPath
+import re
 
 from changes import Conflict, lines, merge, operations, overlaps, view
+
+
+LANGUAGES = {
+    "py": "python", "pyi": "python", "pyw": "python", "yaml": "yaml", "yml": "yaml",
+    "json": "json", "jsonl": "json", "toml": "toml", "ini": "ini", "cfg": "ini",
+    "js": "javascript", "jsx": "javascript", "cjs": "javascript", "mjs": "javascript",
+    "ts": "typescript", "tsx": "typescript", "html": "html", "htm": "html",
+    "css": "css", "scss": "scss", "xml": "xml", "svg": "xml", "md": "markdown",
+    "sh": "bash", "bash": "bash", "ps1": "powershell", "psm1": "powershell",
+    "sql": "sql", "rs": "rust", "java": "java", "go": "go", "rb": "ruby",
+    "c": "c", "h": "c", "cpp": "cpp", "hpp": "cpp", "cs": "csharp", "php": "php",
+}
+
+
+def syntax(path, text, visible=None):
+    """Return code-point ranges only. Never replace the reviewed text with lexer output."""
+    name = PurePosixPath(path)
+    language = "docker" if name.name.lower() == "dockerfile" else LANGUAGES.get(name.suffix[1:].lower())
+    if not language or not text or len(text) > 300_000:
+        return {}
+    parts = lines(text)
+    if any(len(line) > 8192 for line in parts):
+        return {}
+    try:
+        # Lazy imports keep the optional display dependency out of hooks and staging.
+        from pygments.lexers import get_lexer_by_name
+        from pygments.token import Token as T
+        styles = (
+            (T.Keyword.Type, "type"), (T.Keyword, "keyword"), (T.Operator.Word, "keyword"),
+            (T.Name.Class, "type"), (T.Name.Function, "function"), (T.Name.Decorator, "decorator"),
+            (T.Name.Builtin, "builtin"), (T.Name.Namespace, "type"), (T.Name.Tag, "key"),
+            (T.Name.Attribute, "key"), (T.Name.Constant, "number"), (T.Name.Variable, "builtin"),
+            (T.Literal.String, "string"), (T.Literal.Number, "number"), (T.Comment, "comment"),
+            (T.Generic.Heading, "type"), (T.Generic.Subheading, "type"),
+        )
+        starts = list(accumulate(map(len, parts), initial=0))
+        spans = defaultdict(list)
+        kinds = {}
+        # Lex the whole revision so a visible line inside a multiline string
+        # still has the right color when its opening quote is in a folded gap.
+        for offset, token, value in get_lexer_by_name(language).get_tokens_unprocessed(text):
+            if not value or not value.strip():
+                continue
+            if token not in kinds:
+                kinds[token] = next((css for group, css in styles if token in group), None)
+            kind = kinds[token]
+            end = offset + len(value)
+            if token is T.Name and text[end:end+1] == "(":
+                kind = "function"
+            elif token in T.Literal.Scalar.Plain:
+                if value.lower() in ("true", "false", "null", "yes", "no", "on", "off", "~"):
+                    kind = "keyword"
+                elif re.fullmatch(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", value):
+                    kind = "number"
+                else:
+                    kind = "string"
+            if not kind:
+                continue
+            i = bisect_right(starts, offset) - 1
+            while i < len(parts) and starts[i] < end:
+                if visible is None or i+1 in visible:
+                    a = max(0, offset-starts[i])
+                    b = min(end-starts[i], len(parts[i].rstrip("\r\n")))
+                    if a < b:
+                        row = spans[i+1]
+                        if row and row[-1][1:] == [a, kind]:
+                            row[-1][1] = b
+                        else:
+                            row.append([a, b, kind])
+                i += 1
+        return dict(spans)
+    except Exception:
+        # A missing or incompatible lexer must never block review.
+        return {}
 
 
 def moved_paths(task):
@@ -85,6 +162,8 @@ def comparison(state, chat, path):
         for edit in edits:
             i, j, text = edit
             blocks.append(dict(start=i+1, end=j, before=original[i:j], after=text,
+                               beforeColors=syntax(path, "".join(original[i:j])),
+                               afterColors=syntax(path, "".join(text)),
                                overlap=whole or any(overlaps(edit, candidate) for candidate in other)))
         return blocks
 

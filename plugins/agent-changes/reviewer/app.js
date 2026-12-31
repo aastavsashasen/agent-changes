@@ -1,6 +1,6 @@
 (function mount(resume) {
 "use strict";
-const panelVersion="0.10.0";
+const panelVersion="0.11.1";
 const root=document.getElementById("acRoot");
 const $ = id => root.querySelector("#"+id);
 const lifetime=resume?.lifetime || new AbortController();
@@ -119,29 +119,88 @@ function copyButton(value, title) {
   button.onclick=e=>{e.preventDefault();e.stopPropagation();copy(value);};
   return button;
 }
-function cell(number, value, style, file, side) {
+// A new panel can be connected to an older service that sends only text.
+// Color the lines already being drawn, without fetching any folded content.
+const pythonWords=new Set(("and as assert async await break case class continue def del elif else except "+
+  "False finally for from global if import in is lambda match None nonlocal not or pass raise return True try while with yield").split(" "));
+const codeWords=new Set(("abstract as async await break case catch class const continue default do else enum export "+
+  "extends false final finally fn for from func function if import in instanceof interface let new null of private "+
+  "protected public return static struct switch this throw true try type undefined var void while yield").split(" "));
+const sqlWords=new Set("select from where as join on and or not null order by group limit insert into update set delete create table values".split(" "));
+function panelSpans(file,line) {
+  if(!line || line.length>8192) return [];
+  const ext=file.split(".").pop().toLowerCase();
+  const py=/^py[iw]?$/.test(ext), data=/^(ya?ml|jsonl?|toml|ini|cfg)$/.test(ext);
+  const shell=/^(sh|bash|ps1|psm1)$/.test(ext), sql=ext==="sql";
+  if(!py && !data && !shell && !sql && !/^(?:[cm]?js|[jt]sx?|css|scss|html?|xml|svg|java|cs|cpp|hpp|c|h|go|rs|rb|php)$/.test(ext)) return [];
+  const result=[];
+  let previous="";
+  const tokens=/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|#|\/\/|--|@[a-zA-Z_][\w.]*|[a-zA-Z_$][\w$]*|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?|[^\s]/gu;
+  for(const match of line.matchAll(tokens)) {
+    const word=match[0], start=match.index, end=start+word.length;
+    if((word==="#" && (py || data || shell || ext==="rb")) || (sql && word==="--") ||
+       (word==="//" && !py && !data && !shell && !sql)) {
+      result.push([start,line.replace(/\r?\n$/,"").length,"comment"]);
+      break;
+    }
+    let kind;
+    if(data && /^[\w$"']/.test(word) && /^\s*[:=]/.test(line.slice(end))) kind="key";
+    else if(/^["'\x60]/.test(word)) kind="string";
+    else if(/^\d/.test(word)) kind="number";
+    else if(data) {
+      if(/^(true|false|yes|no|on|off|null)$/i.test(word)) kind="keyword";
+      else if(/^\w/.test(word)) kind="string";
+    } else if(word.startsWith("@")) kind="decorator";
+    else if(["class","interface","struct","enum"].includes(previous)) kind="type";
+    else if(sql ? sqlWords.has(word.toLowerCase()) : (py?pythonWords:codeWords).has(word)) kind="keyword";
+    else if(py && /^(self|cls|int|str|dict|list|set|float|bool|tuple|len|print|range|enumerate|isinstance)$/.test(word)) kind="builtin";
+    else if(/^[\w$]/.test(word) && (/^(def|function|fn|func)$/.test(previous) || line[end]==="(")) kind="function";
+    if(kind) result.push([start,end,kind]);
+    previous=word;
+  }
+  return result;
+}
+function appendCode(node,value,spans,file) {
+  // Python returns code-point offsets. Browser matches use UTF-16 offsets.
+  const points=spans?.length ? Array.from(value) : null;
+  if(!points) spans=panelSpans(file,value);
+  if(!spans.length) {node.append(value);return;}
+  const slice=(a,b)=>points ? points.slice(a,b).join("") : value.slice(a,b);
+  const length=points?.length ?? value.length;
+  let from=0;
+  for(const [start,end,kind] of spans) {
+    if(start<from || end<=start || end>length) continue;
+    if(start>from) node.append(slice(from,start));
+    node.append(element("span",slice(start,end),"tok-"+kind));
+    from=end;
+  }
+  if(from<length) node.append(slice(from));
+}
+function cell(number, value, style, model, side) {
   const c = element("div", "", "cell " + style);
   if(number===null) return c;
   c.dataset.side=side;
   c.dataset.line=number;
   const sign=style==="removed"?"−":style==="added"?"+":"";
-  c.append(copyButton(file+":"+number,side==="old"?"Copy original line":"Copy line"),
-    element("span", sign+number, "num"), element("code", value.replace(/\n$/, "")));
+  const code=element("code");
+  appendCode(code,value.replace(/\n$/, ""),model.colors[side][number],model.file);
+  c.append(copyButton(model.file+":"+number,side==="old"?"Copy original line":"Copy line"),
+    element("span", sign+number, "num"), code);
   return c;
 }
-function* rows(group, split, file) {
+function* rows(group, split, model) {
   for (const [tag, a, old, b, next] of group) {
     const same = tag === "equal";
     if (split) {
       for (let i=0; i<Math.max(old.length,next.length); i++) {
         const e = element("div","","row");
-        e.append(cell(i<old.length ? a+i : null, old[i], !same && i<old.length ? "removed" : "",file,"old"),
-                 cell(i<next.length ? b+i : null, next[i], !same && i<next.length ? "added" : "",file,"new"));
+        e.append(cell(i<old.length ? a+i : null, old[i], !same && i<old.length ? "removed" : "",model,"old"),
+                 cell(i<next.length ? b+i : null, next[i], !same && i<next.length ? "added" : "",model,"new"));
         yield e;
       }
     } else {
-      if (!same) for (let i=0;i<old.length;i++) yield cell(a+i, old[i], "removed",file,"old");
-      for (let i=0;i<next.length;i++) yield cell(b+i, next[i], same?"":"added",file,"new");
+      if (!same) for (let i=0;i<old.length;i++) yield cell(a+i, old[i], "removed",model,"old");
+      for (let i=0;i<next.length;i++) yield cell(b+i, next[i], same?"":"added",model,"new");
     }
   }
 }
@@ -185,7 +244,7 @@ function gapBar(model,gap) {
       for(const item of bar.querySelectorAll("button")) item.disabled=true;
       const offset=direction==="up"?count-amount:0;
       try {
-        const text=await api("context",{...model.request,start:b+offset,count:amount});
+        const text=await readContext(model,a+offset,b+offset,amount);
         if(!bar.isConnected) return;
         if(!Array.isArray(text) || text.length!==amount) throw Error("Refresh the review to load these lines.");
         const visible=[["equal",a+offset,text,b+offset,text]];
@@ -198,7 +257,7 @@ function gapBar(model,gap) {
         for(const part of parts) {
           if(part===visible) {
             let rendered=0;
-            for(const line of rows(visible,layout.value==="Split",model.file)) {
+            for(const line of rows(visible,layout.value==="Split",model)) {
               fragment.append(line);
               if(++rendered%450===0) {
                 bar.firstChild.textContent="Expanding "+rendered+" of "+amount;
@@ -241,7 +300,14 @@ listen(document,"selectionchange",()=>{
   const file=a.closest("details").dataset.file;
   const side=a.dataset.side===b.dataset.side?a.dataset.side:"new";
   const selected=Array.from(a.closest("details").querySelectorAll('.cell[data-side="'+side+'"] code'))
-    .filter(c=>range.intersectsNode(c) && !(range.endOffset===0 && c.contains(range.endContainer)));
+    .filter(c=>{
+      if(!range.intersectsNode(c)) return false;
+      if(!c.contains(range.endContainer) || range.endOffset) return true;
+      // Offset zero in a later syntax span can still include part of this line.
+      const prefix=range.cloneRange();
+      prefix.setStart(c,0);
+      return !!prefix.toString();
+    });
   if(!selected.length) return;
   const lo=selected[0].parentElement.dataset.line, hi=selected.at(-1).parentElement.dataset.line;
   const span = lo===hi ? lo : lo+"-"+hi;
@@ -257,7 +323,7 @@ function paint(body,model,visibleRows=0) {
   function* stream() {
     // The open iterator may outlive a gap that has since been expanded.
     for(const part of model.parts.slice()) {
-      if(Array.isArray(part)) yield* rows(part,split,model.file);
+      if(Array.isArray(part)) yield* rows(part,split,model);
       else yield gapBar(model,part);
     }
   }
@@ -301,6 +367,15 @@ function revealedRanges(parts) {
   }
   return ranges;
 }
+async function readContext(model,oldStart,start,count) {
+  const response=await api("context",{...model.request,start,count,...(refreshUpdates?{panelVersion}:{})});
+  if(Array.isArray(response)) return response;
+  for(const [line,spans] of Object.entries(response.colors)) {
+    model.colors.new[line]=spans;
+    model.colors.old[oldStart+(Number(line)-start)]=spans;
+  }
+  return response.lines;
+}
 async function restoreRanges(body,model,ranges) {
   const parts=[];
   for(const gap of model.parts) {
@@ -315,7 +390,7 @@ async function restoreRanges(body,model,ranges) {
       if(start>=end) continue;
       if(cursor<start) parts.push(hidden(start));
       if(!body.isConnected || loaded.get(body)!==model) return;
-      const text=await api("context",{...model.request,start,count:end-start});
+      const text=await readContext(model,original(start),start,end-start);
       if(!Array.isArray(text) || text.length!==end-start) throw Error("Refresh to restore hidden lines.");
       parts.push([["equal",original(start),text,start,text]]);
       cursor=end;
@@ -338,6 +413,7 @@ async function renderFile(body,path,resume) {
     // Old responses contain four-line hunks with no file length. We can
     // identify leading and internal gaps, but cannot infer a trailing gap.
     model.legacy=Array.isArray(response);
+    model.colors=response.colors || {old:{},new:{}};
     setCompatibility(model.legacy);
     if(!model.legacy && context!==Number($("context").value)) return renderFile(body,path);
     model.parts=sections(model.legacy?{groups:response,total:0}:response);
@@ -522,7 +598,7 @@ function restorePosition(place) {
   if(entry) {
     const line=place.line && entry.querySelector('.cell[data-side="'+place.side+'"][data-line="'+place.line+'"]');
     const box=entry.getBoundingClientRect();
-    const bar=$("diffBar").offsetHeight;
+    const bar=$("diffBar").getBoundingClientRect().height;
     // If the file got shorter, fall back to the file header.
     const offset=place.offset+box.height>bar ? place.offset : bar;
     y=line ? scrollY+line.getBoundingClientRect().top-place.lineTop : scrollY+box.top-offset;
@@ -585,7 +661,7 @@ $("hideReviewed").onchange=$("hideSpace").onchange=()=> {
   files(positions.get(active.id)?.repos.get(project)).catch(e=>note(e.message));
 };
 
-function editColumn(name,edits) {
+function editColumn(name,edits,path) {
   const col=element("div","","edits");
   col.append(element("b",name));
   for(const edit of edits) {
@@ -593,8 +669,12 @@ function editColumn(name,edits) {
     const where=edit.start>edit.end ? "Insert before line "+edit.start :
       edit.start===edit.end ? "Line "+edit.start : "Lines "+edit.start+"–"+edit.end;
     block.append(element("small",where+(edit.overlap?" · Overlap":"")));
-    for(const [prefix,lines,css] of [["− ",edit.before,"removed"],["+ ",edit.after,"added"]]) {
-      if(lines.length) block.append(element("pre",lines.map(line=>prefix+line).join(""),css));
+    for(const [prefix,lines,css,colors] of [["− ",edit.before,"removed",edit.beforeColors],
+                                            ["+ ",edit.after,"added",edit.afterColors]]) {
+      if(!lines.length) continue;
+      const pre=element("pre","",css);
+      lines.forEach((line,i)=>{pre.append(prefix);appendCode(pre,line,colors?.[i+1],path);});
+      block.append(pre);
     }
     col.append(block);
   }
@@ -623,12 +703,12 @@ function sharedChanges(path,peers,problem) {
         result.append(element("strong",peer.problem || "Separate edits · can combine",peer.problem?"risk":"ok"));
         if(peer.mine) {
           const cols=element("div","","editPair");
-          cols.append(editColumn(active.title,peer.mine),editColumn(label,peer.theirs));
+          cols.append(editColumn(active.title,peer.mine,path),editColumn(label,peer.theirs,path));
           result.append(cols);
         } else result.append(element("b",label));
         if(peer.combined) {
           const combined=element("button","Combined preview","combined");
-          const preview=editColumn("These two chats only",peer.combined);
+          const preview=editColumn("These two chats only",peer.combined,path);
           preview.hidden=true;
           combined.setAttribute("aria-expanded","false");
           combined.onclick=()=>{
@@ -836,7 +916,7 @@ function installPanel(component,snapshot,target) {
     throw Error("Incomplete AC update. Try Refresh again.");
   const script=document.createElement("script");
   const handoff={snapshot,target,positions,chats,serial,checkout,peerOrigin,canOpenFile,
-    theme:$("theme").value,mode:layout.value,sidebar:!$("layout").classList.contains("collapsed"),
+    theme:$("theme").value,mode:layout.value,zoom,sidebar:!$("layout").classList.contains("collapsed"),
     context:$("context").value,step:$("step").value,lifetime:new AbortController()};
   script.handoff=handoff;
   script.textContent=source.textContent;
@@ -904,7 +984,7 @@ async function refresh(target=active?.id,manual=false,snapshot=null) {
     if(keepFiles) render(true);
     else resumeReview();
     if(result.updateNotice) note(result.updateNotice);
-    else if(manual && !refreshUpdates) toast("This service predates in-panel updates. Reopen AC after the service restarts.");
+    else if(manual && !refreshUpdates) toast("Changes refreshed. Open a new Agent Changes tab to load panel updates on this older service.");
     else if(manual && !check) toast("Refresh again after the commit review to check for updates.");
     else if(manual) toast("AC "+panelVersion+" · Up to date locally");
   } catch(e) {
@@ -1002,9 +1082,42 @@ $("expand").onclick=()=>{
 for (const b of $("scopes").children) b.onclick=()=>{scope=b.dataset.key;render();};
 $("history").onchange=e=>{scope=e.target.value || "base";render();};
 $("search").oninput=()=>files().catch(e=>note(e.message));
-const barObserver=new ResizeObserver(([entry])=>{
-  document.documentElement.style.setProperty("--bar-height",entry.target.offsetHeight+"px");
-});
+// Keep zoom inside this panel. Screen coordinates include CSS zoom, while
+// sticky offsets inside the scaled root use its unscaled layout dimensions.
+const preferred=resume?.zoom ?? Number(saved("zoom"));
+let zoom=preferred>=70 && preferred<=150 && preferred%10===0 ? preferred : 90;
+function measureBar() {
+  const height=$("diffBar").getBoundingClientRect().height;
+  root.style.setProperty("--bar-height",height*100/zoom+"px");
+  document.documentElement.style.scrollPaddingTop=height+"px";
+}
+function applyZoom() {
+  root.style.zoom=zoom+"%";
+  root.style.setProperty("--scale",zoom/100);
+  $("zoomOut").disabled=zoom<=70;
+  $("zoomIn").disabled=zoom>=150;
+  $("zoomReset").textContent=zoom+"%";
+  $("zoomReset").setAttribute("aria-label","Zoom "+zoom+"%. Reset to 100%");
+  measureBar();
+}
+function changeZoom(value) {
+  rememberPosition();
+  const place=positions.get(active?.id)?.repos.get(project);
+  const entry=place?.line && Array.from($("files").children).find(e=>e.dataset.path===place.path);
+  const pinnedHeight=()=>$("diffBar").getBoundingClientRect().height+
+    (entry?.firstElementChild.getBoundingClientRect().height || 0);
+  const before=pinnedHeight();
+  zoom=value;
+  saved("zoom",zoom);
+  applyZoom();
+  if(entry) restorePosition({...place,lineTop:place.lineTop+pinnedHeight()-before});
+  else if(place?.path) restorePosition(place);
+}
+$("zoomOut").onclick=()=>changeZoom(zoom-10);
+$("zoomIn").onclick=()=>changeZoom(zoom+10);
+$("zoomReset").onclick=()=>changeZoom(100);
+applyZoom();
+const barObserver=new ResizeObserver(measureBar);
 barObserver.observe($("diffBar"));
 lifetime.signal.addEventListener("abort",()=>barObserver.disconnect(),{once:true});
 for(const id of ["context","step"]) {
@@ -1124,7 +1237,7 @@ function stepChange(direction) {
   if(direction<0) list.reverse();
   for(const row of list) {
     const entry=row.closest("details");
-    const y=$("diffBar").offsetHeight+entry.firstElementChild.offsetHeight;
+    const y=$("diffBar").getBoundingClientRect().height+entry.firstElementChild.getBoundingClientRect().height;
     const delta=row.getBoundingClientRect().top-y;
     if(delta*direction>2) {
       entry.firstElementChild.focus({preventScroll:true});
